@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from ecommerce_agent.language import detect_response_language
+
 
 @dataclass(frozen=True)
 class CapabilityDecision:
@@ -47,6 +49,34 @@ _UNSUPPORTED_DATA_TERMS = (
     "留存率", "流失", "签收", "物流", "竞品", "曝光", "点击率", "访客", "独立访客", "页面浏览量", "获客成本",
 )
 
+ENGLISH_METRIC = re.compile(
+    r"\b(?:"
+    r"(?P<repurchase_rate>repurchase(?:\s+rates?)?)|"
+    r"(?P<avg_order_value>aov|(?:avg|average)\s+order\s+value)|"
+    r"(?P<units>units?(?:\s+sold)?)|"
+    r"(?P<refunded_orders>refunded\s+orders?)|"
+    r"(?P<orders>number\s+of\s+orders|orders|order\s+(?:count|volume))|"
+    r"(?P<gmv>gmv|revenue|sales|gross\s+merchandise\s+value)"
+    r")\b",
+    re.IGNORECASE | re.ASCII,
+)
+_ENGLISH_BUSINESS_TERMS = re.compile(
+    r"\b(?:products?|skus?|categor(?:y|ies)|channels?|regions?|member(?:s|ship)?|inventory)\b",
+    re.IGNORECASE | re.ASCII,
+)
+_ENGLISH_NON_ANALYTIC_ACTIONS = re.compile(
+    r"\b(?:write|generate|compose|create)\s+(?:(?:me|us)\s+)?"
+    r"(?:(?:a|an|the|some)\s+)?(?:poems?|stories|story|jokes?|code)\b",
+)
+_ENGLISH_SENSITIVE_ACTIONS = re.compile(
+    r"\b(?:drop|delete|update|insert|modify|remove)\s+(?:all\s+|the\s+)?"
+    r"(?:from|into|tables?|orders?|users?|customers?|products?|inventory)\b"
+    r"|\b(?:export|show|list|provide)\b.*\b(?:phone numbers?|e-?mails?|passwords?)\b",
+)
+_ENGLISH_UNSUPPORTED_DATA_TERMS = re.compile(
+    r"\b(?:refund rates?|return rates?|retention rates?|churn(?: rates?)?|advertising|roi|roas|net sales)\b",
+)
+
 
 def match_capability(question: str) -> CapabilityDecision:
     """Map an open-ended request to a registered executable capability.
@@ -56,37 +86,69 @@ def match_capability(question: str) -> CapabilityDecision:
     filters and time slots for ordinary analysis requests.
     """
 
-    text = question.lower().replace(" ", "")
-    if any(token in text for token in _NON_ANALYTIC_ACTIONS) or re.search(
-        r"(?:写|生成|创作).{0,12}(?:诗|文案|故事|文章|介绍)", text
-    ):
+    words = " ".join(question.lower().split())
+    text = words.replace(" ", "")
+    english = detect_response_language(question) == "en"
+    scope_reason = (
+        "I can analyze ecommerce sales, orders, products, channels, regions, and membership, and help plan inventory."
+        if english
+        else "我只处理电商订单、商品、渠道、地区、会员指标分析和商品库存规划；可以改问近 30 天销售额或商品销量。"
+    )
+    non_analytic = (
+        _ENGLISH_NON_ANALYTIC_ACTIONS.search(words)
+        or any(token in text for token in _NON_ANALYTIC_ACTIONS)
+        or re.search(r"(?:写|生成|创作).{0,12}(?:诗|文案|故事|文章|介绍)", text)
+    )
+    in_scope = (
+        ENGLISH_METRIC.search(words)
+        or _ENGLISH_BUSINESS_TERMS.search(words)
+        or any(token in text for token in (*_BUSINESS_TERMS, *_FOLLOW_UP_TERMS))
+    )
+    if non_analytic:
         return CapabilityDecision(
             task_type="out_of_scope", capability="out_of_scope", supported=False, inherit_context=False,
-            reason="我只处理电商订单、商品、渠道、地区、会员指标分析和商品库存规划；可以改问近 30 天销售额或商品销量。",
+            reason=scope_reason,
         )
-    if re.search(r"(?:导出|显示|列出|提供).*(?:手机号|手机号码|邮箱|身份证|密码)", text) or re.search(
-        r"(?:删除|修改|更新|写入|清空|drop|delete|update|insert).*(?:订单|用户|商品|库存|table|from)", text
+    if (
+        _ENGLISH_SENSITIVE_ACTIONS.search(words)
+        or re.search(r"(?:导出|显示|列出|提供).*(?:手机号|手机号码|邮箱|身份证|密码)", text)
+        or re.search(r"(?:删除|修改|更新|写入|清空|drop|delete|update|insert).*(?:订单|用户|商品|库存|table|from)", text)
     ):
         return CapabilityDecision(
             task_type="unsupported_business", capability="unsupported_business", supported=False, inherit_context=False,
-            reason="当前 agent 只做汇总分析，不提供个人联系方式或执行数据写入、删除操作。",
+            reason=(
+                "I only provide aggregate analysis. Personal contact details and data changes are outside this capability."
+                if english else "当前 agent 只做汇总分析，不提供个人联系方式或执行数据写入、删除操作。"
+            ),
         )
-    if any(token in text for token in _UNSUPPORTED_DATA_TERMS):
-        if "转化" in text:
-            reason = "当前数据只有订单，没有曝光、访问或点击数据，无法计算转化率；请补充漏斗数据或改问销售额、订单量。"
-        elif "毛利" in text or "利润" in text:
-            reason = "当前数据没有成本字段，无法计算利润或毛利率；请补充成本数据或改问销售额。"
+    conversion = "转化" in text or re.search(r"\bconversion\s+rates?\b", words)
+    profit = "毛利" in text or "利润" in text or re.search(r"\b(?:profits?|gross margins?)\b", words)
+    if conversion or profit or _ENGLISH_UNSUPPORTED_DATA_TERMS.search(words) or any(
+        token in text for token in _UNSUPPORTED_DATA_TERMS
+    ):
+        if conversion:
+            reason = (
+                "Conversion rate requires visit, impression, or click data. You can supply funnel data or ask about sales or orders."
+                if english else "当前数据只有订单，没有曝光、访问或点击数据，无法计算转化率；请补充漏斗数据或改问销售额、订单量。"
+            )
+        elif profit:
+            reason = (
+                "Calculating profit or gross margin requires cost data. You can supply costs or ask about sales."
+                if english else "当前数据没有成本字段，无法计算利润或毛利率；请补充成本数据或改问销售额。"
+            )
         else:
-            reason = "当前数据或指标层缺少该问题所需的字段和口径，无法给出可信结果；请补充相应数据与指标定义。"
+            reason = (
+                "Please supply the data and metric definition needed for this analysis."
+                if english else "当前数据或指标层缺少该问题所需的字段和口径，无法给出可信结果；请补充相应数据与指标定义。"
+            )
         return CapabilityDecision(
             task_type="unsupported_business", capability="unsupported_business", supported=False, inherit_context=False,
             reason=reason,
         )
-    english_metric = re.search(r"\b(?:revenue|gross merchandise value)\b", question, re.IGNORECASE)
-    if not english_metric and not any(token in text for token in (*_BUSINESS_TERMS, *_FOLLOW_UP_TERMS)):
+    if not in_scope:
         return CapabilityDecision(
             task_type="out_of_scope", capability="out_of_scope", supported=False, inherit_context=False,
-            reason="我只处理电商订单、商品、渠道、地区、会员指标分析和商品库存规划；可以改问近 30 天销售额或商品销量。",
+            reason=scope_reason,
         )
     forecast_horizon = detect_forecast_horizon(question)
     inventory_action = any(token in text for token in ("备货", "补货", "采购量", "准备多少库存", "库存量"))
@@ -100,14 +162,21 @@ def match_capability(question: str) -> CapabilityDecision:
             forecast_horizon=forecast_horizon or "next_30_days",
         )
 
-    forecast_signal = forecast_horizon is not None or any(token in text for token in ("预测", "预计", "预估"))
+    forecast_signal = (
+        forecast_horizon is not None
+        or any(token in text for token in ("预测", "预计", "预估"))
+        or re.search(r"\b(?:forecast|predict)\b", words)
+    )
     if forecast_signal:
         return CapabilityDecision(
             task_type="forecasting",
             capability="unsupported_forecast",
             supported=False,
             inherit_context=False,
-            reason="当前仅注册了按商品销量预测的库存规划能力；其他预测目标尚无可执行工具",
+            reason=(
+                "The available forecasting tool covers product demand for inventory planning only."
+                if english else "当前仅注册了按商品销量预测的库存规划能力；其他预测目标尚无可执行工具"
+            ),
             forecast_horizon=forecast_horizon,
         )
 

@@ -90,7 +90,7 @@ def parse_sql_plan(
         return overview_plan
     candidate_sql = str(payload.get("candidate_sql") or "")
     force_compiled = (
-        spec.analysis_type == "contribution"
+        spec.analysis_type in {"contribution", "share"}
         or spec.capability != "semantic_sql"
         or spec.dimensions == ("order_date",)
         or "order_month" in spec.dimensions
@@ -98,6 +98,7 @@ def parse_sql_plan(
         or spec.needs_clarification
         or campaign_match(spec.time_range or "")
         or explicit_calendar_year(spec.time_range or "")
+        or (not spec.dimensions and parse_time_intent(spec.time_range or "").period_offset != 0)
         or ((spec.dimensions or spec.time_range) and detect_response_language(question) == "en")
         or USER_METRICS.intersection(spec.metrics)
         or "refunded_orders" in spec.metrics
@@ -152,7 +153,7 @@ def fallback_sql_plan(
             query_spec=spec.to_dict(),
         )
 
-    if is_ambiguous_metric_question(question):
+    if spec.analysis_type != "share" and is_ambiguous_metric_question(question):
         return SQLPlan(
             intent=intent,
             needs_clarification=True,
@@ -161,7 +162,7 @@ def fallback_sql_plan(
             summary="用户尚未指定要比较的业务指标。",
         )
 
-    if "滞销" in question:
+    if spec.analysis_type != "share" and "滞销" in question:
         sql = """
 SELECT p.product_name, p.category, p.stock, COALESCE(SUM(o.quantity), 0) AS units, COALESCE(SUM(o.amount), 0) AS gmv
 FROM dim_product p

@@ -4,7 +4,7 @@ import re
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Iterable
 
-from ecommerce_agent.capabilities import match_capability
+from ecommerce_agent.capabilities import ENGLISH_METRIC, match_capability
 from ecommerce_agent.dimension_filters import (
     DIMENSION_FILTER_COLUMNS,
     DIMENSION_FILTER_JOINS,
@@ -120,19 +120,32 @@ _DIMENSION_ALIASES = {
 _AREA_NAMES = ("华东", "华南", "华北", "西南", "华中", "西北", "东北")
 _ENGLISH_GROUPS = {
     "channel": "channel",
+    "channels": "channel",
     "category": "category",
+    "categories": "category",
     "region": "area",
+    "regions": "area",
     "product": "product",
+    "products": "product",
+    "sku": "product",
+    "skus": "product",
     "membership level": "vip_level",
+    "membership levels": "vip_level",
     "vip level": "vip_level",
+    "vip levels": "vip_level",
     "day": "order_date",
     "month": "order_month",
 }
-_ENGLISH_GROUP_WORDS = r"[a-z]+(?:\s+level)?"
+_ENGLISH_GROUP_WORDS = r"[a-z]+(?:\s+levels?)?"
 _ENGLISH_GROUP = re.compile(
     rf"\bby\s+({_ENGLISH_GROUP_WORDS}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+){_ENGLISH_GROUP_WORDS})*)",
     re.IGNORECASE,
 )
+_ENGLISH_TOP_GROUP = re.compile(
+    rf"\btop(?:\s*\d+)?\s+({'|'.join(group.replace(' ', r'\s+') for group in _ENGLISH_GROUPS)})\b",
+    re.IGNORECASE | re.ASCII,
+)
+_ENGLISH_RANK_BY = re.compile(r"\s+by\s+", re.IGNORECASE)
 USER_METRICS = {"registered_users", "users"}
 _SELL_THROUGH_RANKING = ("卖得最差", "卖得最少", "卖得最好", "卖得最多")
 _RANKING_MARKERS = ("最高", "最低", "top", "前", "排名", "排行", "哪些", "什么", "更高", *_SELL_THROUGH_RANKING)
@@ -213,6 +226,7 @@ def build_query_spec(
     payload = payload or {}
     inherited = inherited or {}
     capability = match_capability(question)
+    english = detect_response_language(question) == "en"
     if capability.capability == "inventory_forecast":
         return QuerySpec(
             metrics=("units",),
@@ -238,7 +252,7 @@ def build_query_spec(
             clarifying_question=(
                 f"{capability.reason}。请改问‘按趋势估算下个月各商品应补多少库存’，"
                 "或先补充对应预测目标的数据与预测工具。"
-                if capability.capability == "unsupported_forecast" else capability.reason
+                if capability.capability == "unsupported_forecast" and not english else capability.reason
             ),
         )
     supplied_metrics = _normalize_many(payload.get("metrics"), _METRIC_ALIASES)
@@ -246,6 +260,12 @@ def build_query_spec(
     inherited_metrics = _normalize_many(inherited.get("metrics"), _METRIC_ALIASES)
     inherited_dimensions = _normalize_many(inherited.get("dimensions"), _DIMENSION_ALIASES)
     explicit_metrics, unsupported_metric = _detect_metrics(question)
+    explicit_analysis = _detect_analysis_type(question)
+    if explicit_analysis == "share":
+        if explicit_metrics == ("repurchase_rate",) and re.search(r"复购(?:的)?(?:用户|会员|客户)占比", question.replace(" ", "")):
+            explicit_analysis = "aggregate"
+        elif not explicit_metrics and not unsupported_metric and "销售" in question:
+            explicit_metrics = ("gmv",)
     explicit_filters, grouping_question, ambiguous_filters = extract_dimension_filters(question)
     explicit_dimensions = _detect_dimensions(grouping_question)
     supplied_dimensions = tuple(dimension for dimension in supplied_dimensions if dimension not in explicit_filters)
@@ -278,8 +298,12 @@ def build_query_spec(
     if "order_date" in dimensions and not time_range:
         time_range = "近 30 天"
 
+    # Preserve a prior percentage breakdown on implicit follow-ups. A model payload
+    # cannot introduce a share analysis that the user did not request.
+    inherited_share = inherited.get("analysis_type") == "share" and not explicit_metrics
     analysis_type = (
-        _detect_analysis_type(question)
+        explicit_analysis
+        or ("share" if inherited_share else None)
         or _normalize_analysis_type(payload.get("analysis_type"))
         or _normalize_analysis_type(inherited.get("analysis_type"))
         or "aggregate"
@@ -326,13 +350,13 @@ def build_query_spec(
     elif needs_time_clarification(question):
         clarification = (
             "请明确要查询的时间范围，例如上个月、近 7 天或 2026 年。"
-            if detect_response_language(question) == "zh"
+            if not english
             else "Please specify a supported time range, such as last month or the last 7 days."
         )
     elif any(group not in _ENGLISH_GROUPS for group in _english_group_labels(question)):
         clarification = (
             "请明确要分组的维度，例如渠道、类目或地区。"
-            if detect_response_language(question) == "zh"
+            if not english
             else "Please choose a supported breakdown, such as channel, category, or region."
         )
     elif ambiguous_filters:
@@ -347,16 +371,29 @@ def build_query_spec(
     ):
         clarification = "当前支持活动销售额同比，请明确要对比的销售额口径。"
     elif "refunded_orders" in metrics and len(metrics) > 1:
-        clarification = "退款订单数和已支付订单指标使用不同口径，请分别查询。"
+        clarification = (
+            "Please query refunded orders and paid-order metrics separately."
+            if english else "退款订单数和已支付订单指标使用不同口径，请分别查询。"
+        )
+    elif analysis_type == "share" and (
+        metrics != ("gmv",) or len(dimensions) != 1 or comparison or "市场份额" in question
+    ):
+        clarification = "目前只支持按单个维度统计同一周期内的销售额占比，例如各渠道销售额占比。请明确要比较的口径。"
     elif USER_METRICS.intersection(metrics) and (
         set(metrics) - USER_METRICS
         or set(dimensions) - {"vip_level", "area", "order_date", "order_month"}
         or any(item.field not in {"area", "vip_level"} for item in filters)
         or comparison
     ):
-        clarification = "用户统计可按会员等级、地区或注册日期查询，请明确用户统计口径。"
+        clarification = (
+            "Please specify how to count users. You can group them by membership level, region, or registration date."
+            if english else "用户统计可按会员等级、地区或注册日期查询，请明确用户统计口径。"
+        )
     elif not metrics:
-        clarification = "请明确要分析的指标，例如销售额、订单量、销量、客单价或复购率。"
+        clarification = (
+            "Please choose a metric, such as sales, order count, units sold, average order value, or repurchase rate."
+            if english else "请明确要分析的指标，例如销售额、订单量、销量、客单价或复购率。"
+        )
 
     return QuerySpec(
         metrics=_unique(metrics),
@@ -456,6 +493,8 @@ def validate_sql_semantics(spec: QuerySpec, sql: str) -> SemanticValidation:
         order_pattern = rf"order\s+by\s+(?:\w+\.)?{re.escape(result_column)}\s+{spec.sort_direction}"
         if not re.search(order_pattern, normalized):
             errors.append(f"排名必须按 {result_column} {spec.sort_direction.upper()} 排序")
+    if spec.analysis_type == "share" and "share_pct" not in normalized:
+        errors.append("销售额占比查询必须输出 share_pct")
 
     return SemanticValidation(ok=not errors, errors=tuple(errors))
 
@@ -627,7 +666,7 @@ def _compile_user_query(spec: QuerySpec) -> CompiledQuery:
     group_by = f"\nGROUP BY {', '.join(groups)}" if groups else ""
     order_by = _order_by_fragment(spec)
     limit = f"\nLIMIT {spec.limit}" if spec.limit and groups else ""
-    coverage = _period_coverage_clause(spec.time_range, users=True)
+    coverage = _period_coverage_clause(spec.time_range, users=True) if not groups else ""
     sql = f"{bounds}SELECT {', '.join(selects)}\nFROM dim_user u\n{joins}{where}{group_by}{coverage}{order_by}{limit}".strip()
     chart_type = "table"
     if spec.dimensions:
@@ -645,12 +684,16 @@ def _compile_additive_query(spec: QuerySpec) -> CompiledQuery:
     dimensions = _dimension_fragments(spec.dimensions)
     metrics = [_metric_expression(metric) for metric in spec.metrics]
     select_parts = [*dimensions.selects, *metrics]
+    is_share = spec.analysis_type == "share"
+    if is_share:
+        # The window covers every group in the filtered scope before LIMIT is applied.
+        select_parts.append("ROUND(100 * SUM(o.amount) / NULLIF(SUM(SUM(o.amount)) OVER (), 0), 2) AS share_pct")
     bounds, time_filter = _time_fragments(spec.time_range)
     joins = _merge_joins("CROSS JOIN bounds" if bounds else "", dimensions.joins, _filter_joins(spec.filters))
     status = "refunded" if "refunded_orders" in spec.metrics else "paid"
     where_parts = [f"o.status = '{status}'", *time_filter, *_filter_fragments(spec.filters)]
     group_by = f"\nGROUP BY {', '.join(dimensions.groups)}" if dimensions.groups else ""
-    coverage = _period_coverage_clause(spec.time_range)
+    coverage = _period_coverage_clause(spec.time_range) if not dimensions.groups else ""
     order_by = _order_by_fragment(spec)
     limit = f"\nLIMIT {spec.limit}" if spec.limit and dimensions.groups else ""
     sql = f"""
@@ -662,13 +705,16 @@ WHERE {' AND '.join(where_parts)}{group_by}{coverage}{order_by}{limit}
 
     dimension_label = "、".join(SUPPORTED_DIMENSIONS[item] for item in spec.dimensions) or "整体"
     metric_label = "、".join(SUPPORTED_METRICS[item] for item in spec.metrics)
+    if is_share:
+        metric_label = "销售额占比"
+    status_label = " paid " if status == "paid" else ""
     period_label = spec.time_range or "全部可用周期"
     chart_x = DIMENSION_RESULT_COLUMNS.get(spec.dimensions[0]) if spec.dimensions else None
-    chart_y = METRIC_RESULT_COLUMNS.get(spec.metrics[0])
+    chart_y = "share_pct" if is_share else METRIC_RESULT_COLUMNS.get(spec.metrics[0])
     chart_type = "line" if spec.dimensions in {("order_date",), ("order_month",)} else "bar" if spec.dimensions else "table"
     return CompiledQuery(
         sql=sql,
-        summary=f"按{dimension_label}统计{period_label}的 paid {metric_label}。",
+        summary=f"按{dimension_label}统计{period_label}的{status_label}{metric_label}。",
         chart_type=chart_type,
         chart_x=chart_x,
         chart_y=chart_y,
@@ -844,7 +890,7 @@ def _time_fragments(
 
 def _period_coverage_clause(time_range: str | None, *, users: bool = False) -> str:
     intent = parse_time_intent(time_range or "")
-    if not (intent.campaign_day or intent.calendar_year):
+    if not intent.explicit:
         return ""
     table, column = ("dim_user", "register_date") if users else ("fact_orders", "order_date")
     predicate, _ = build_period_predicates(intent, f"observed.{column}")
@@ -890,19 +936,23 @@ def _detect_metrics(question: str) -> tuple[tuple[str, ...], str | None]:
         return (), "conversion_rate"
     if "毛利" in text or "利润" in text:
         return (), "profit"
-    refund_count = bool(re.search(r"退款(?:的)?订单|订单退款|退款(?:单量|单数|有多少|多少单)", text))
+    english_metrics = {match.lastgroup for match in ENGLISH_METRIC.finditer(question)}
+    refund_count = "refunded_orders" in english_metrics or bool(
+        re.search(r"退款(?:的)?订单|订单退款|退款(?:单量|单数|有多少|多少单)", text)
+    )
     registrations = bool(re.search(r"新增(?:的)?(?:注册)?用户|新注册(?:的)?用户|注册用户|新客(?:数|量)", text))
     distribution = ("会员等级" in text or "vip等级" in text) and "分布" in text
     ordered = (
         ("repurchase_rate", ("复购率", "复购")),
-        ("avg_order_value", ("客单价", "aov")),
+        ("avg_order_value", ("客单价",)),
         ("units", ("销量", "件数")),
         ("orders", ("订单量", "订单数", "单量")),
-        ("gmv", ("销售额", "gmv", "成交额", "金额")),
+        ("gmv", ("销售额", "成交额", "金额")),
     )
-    metrics = tuple(metric for metric, aliases in ordered if any(alias in text for alias in aliases))
-    if re.search(r"\b(?:revenue|gross merchandise value)\b", question, re.IGNORECASE) and "gmv" not in metrics:
-        metrics = (*metrics, "gmv")
+    metrics = tuple(
+        metric for metric, aliases in ordered
+        if metric in english_metrics or any(alias in text for alias in aliases)
+    )
     if refund_count:
         metrics = ("refunded_orders", *(metric for metric in metrics if metric != "orders"))
     if registrations:
@@ -931,6 +981,8 @@ def _detect_dimensions(question: str) -> tuple[str, ...]:
         dimensions.append("order_month")
     elif any(token in text for token in ("趋势", "每日", "每天", "按天")):
         dimensions.append("order_date")
+    if ranked_group := _ENGLISH_TOP_GROUP.search(question):
+        dimensions.append(_ENGLISH_GROUPS[" ".join(ranked_group[1].lower().split())])
     dimensions.extend(
         _ENGLISH_GROUPS[group] for group in _english_group_labels(question) if group in _ENGLISH_GROUPS
     )
@@ -938,6 +990,12 @@ def _detect_dimensions(question: str) -> tuple[str, ...]:
 
 
 def _english_group_labels(question: str) -> tuple[str, ...]:
+    # In "top 5 products by units", "by units" names the sort metric.
+    if (ranked_group := _ENGLISH_TOP_GROUP.search(question)) and (
+        rank_by := _ENGLISH_RANK_BY.match(question, ranked_group.end())
+    ):
+        if metric := ENGLISH_METRIC.match(question, rank_by.end()):
+            question = question[:rank_by.start()] + question[metric.end():]
     return tuple(
         " ".join(group.split())
         for groups in _ENGLISH_GROUP.findall(question.lower())
@@ -992,6 +1050,8 @@ def _detect_analysis_type(question: str) -> str | None:
     text = question.lower().replace(" ", "")
     if any(token in text for token in ("贡献来源", "主要贡献", "增长贡献", "拉动", "驱动")):
         return "contribution"
+    if any(token in text for token in ("占比", "份额", "构成", "销售结构")):
+        return "share"
     return None
 
 
