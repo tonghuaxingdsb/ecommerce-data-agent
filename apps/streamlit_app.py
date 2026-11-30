@@ -12,6 +12,7 @@ st.title("电商数据分析 Agent")
 
 if "conversation_history" not in st.session_state:
     st.session_state.conversation_history = []
+history = st.session_state.conversation_history
 
 examples = [
     "近 30 天销售额多少？环比上个月呢？",
@@ -23,22 +24,25 @@ examples = [
 ]
 
 selected = st.selectbox("示例问题", examples, index=0)
-question = st.text_input("问题", value=selected)
+question = st.text_input("问题", value=selected).strip()
 run_clicked = st.button("运行分析", type="primary")
 
-if run_clicked and question.strip():
+if run_clicked and question:
     with st.spinner("分析中"):
         result = agent_graph.invoke(
             {
-                "question": question.strip(),
-                "history": st.session_state.conversation_history,
+                "question": question,
+                "history": history,
                 "trace": [],
             }
         )
-        st.session_state.conversation_history.append(
-            ConversationTurn(question=question.strip(), answer=result.get("answer", ""), intent=result.get("intent", ""))
+        history.append(
+            ConversationTurn(question=question, answer=result.get("answer", ""), intent=result.get("intent", ""))
         )
+        st.session_state.last_result = result
 
+result = st.session_state.get("last_result")
+if result is not None:
     st.subheader("分析结论")
     st.write(result.get("answer", ""))
 
@@ -56,7 +60,7 @@ if run_clicked and question.strip():
                 area.metric(column, first_row[column])
 
         st.subheader("数据结果")
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df, width="stretch", hide_index=True)
 
         chart_type = chart.get("type")
         x_column = chart.get("x")
@@ -64,9 +68,9 @@ if run_clicked and question.strip():
         if chart_type in {"bar", "line"} and x_column in df and y_column in df:
             chart_df = df[[x_column, y_column]].set_index(x_column)
             if chart_type == "line":
-                st.line_chart(chart_df, use_container_width=True)
+                st.line_chart(chart_df, width="stretch")
             else:
-                st.bar_chart(chart_df, use_container_width=True)
+                st.bar_chart(chart_df, width="stretch")
     elif result.get("sql_error"):
         st.error(result["sql_error"])
 
@@ -78,3 +82,9 @@ if run_clicked and question.strip():
         st.json(result.get("trace", []))
         st.caption("RAG 命中")
         st.write(result.get("retrieval_sources", []))
+
+if history:
+    with st.expander("会话历史"):
+        for turn in history:
+            st.text(f"问题：{turn.question}")
+            st.write(turn.answer)

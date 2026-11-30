@@ -15,7 +15,7 @@ from ecommerce_agent.schema_context import DEFAULT_SCHEMA_CONTEXT, METRIC_CONTEX
 from ecommerce_agent.semantic import build_query_spec, validate_sql_semantics
 from ecommerce_agent.sql_tool import SQLExecutionResult, execute_sql
 from ecommerce_agent.text_to_sql import fallback_sql_plan, parse_sql_plan
-from ecommerce_agent.time_intelligence import campaign_match, explicit_calendar_year
+from ecommerce_agent.time_intelligence import campaign_match, explicit_calendar_year, parse_time_intent
 
 
 class AgentState(TypedDict, total=False):
@@ -225,7 +225,8 @@ def build_agent_graph(llm: CompletionGateway | None = None, sql_runner: SQLRunne
                 "natural_language_analysis": fallback_analysis,
                 "trace": [*state.get("trace", []), "summarize_result:deterministic_capability"],
             }
-        time_range = (state.get("query_spec") or {}).get("time_range") or ""
+        query_spec = state.get("query_spec") or {}
+        time_range = query_spec.get("time_range") or ""
         deterministic_summary = None
         if language == "zh" and state["intent"] == "sales_overview" and rows and "current_gmv" in rows[0]:
             deterministic_summary = "sales_comparison"
@@ -233,6 +234,10 @@ def build_agent_graph(llm: CompletionGateway | None = None, sql_runner: SQLRunne
             deterministic_summary = "empty_campaign"
         elif not rows and explicit_calendar_year(time_range or state["question"]) is not None:
             deterministic_summary = "empty_year"
+        elif not rows and parse_time_intent(time_range).explicit:
+            deterministic_summary = "empty_period"
+        elif query_spec.get("analysis_type") == "share" and rows and "share_pct" in rows[0]:
+            deterministic_summary = "sales_share"
         if deterministic_summary:
             return {
                 **state,

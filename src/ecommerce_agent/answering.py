@@ -41,9 +41,18 @@ def build_chinese_analysis(
             return f"现有数据中没有 {year} 年符合查询条件的记录。"
         if intent == "inventory_planning":
             return "按当前趋势预测和安全库存假设，没有商品需要补货。建议仍结合在途库存、采购提前期和活动计划复核。"
+        if spec.time_range:
+            return f"{spec.time_range}没有符合查询条件的数据。"
         return "这次查询没有返回数据。建议先放宽时间范围或确认筛选条件是否过窄。"
 
     first = rows[0]
+    if "share_pct" in first and (spec.analysis_type == "share" or (query_spec or {}).get("analysis_type") == "share"):
+        if first["share_pct"] is None:
+            return "查询范围内的销售额合计为 0 元，无法计算销售额占比。"
+        dimension = spec.dimensions[0]
+        column = DIMENSION_RESULT_COLUMNS[dimension]
+        shares = "、".join(f"「{row[column]}」 {row['share_pct']:.2f}%" for row in rows[:3])
+        return f"按{SUPPORTED_DIMENSIONS[dimension]}统计，{shares}，占比以查询范围内的全部销售额为分母。"
     if "recommended_restock" in first:
         total_restock = sum(number_or_zero(row.get("recommended_restock")) for row in rows)
         top_rows = [row for row in rows if number_or_zero(row.get("recommended_restock")) > 0][:3]
@@ -147,6 +156,8 @@ def build_chinese_analysis(
     if primary_metric and not primary_dimension:
         metric_column = METRIC_RESULT_COLUMNS.get(primary_metric)
         if metric_column in first:
+            if _finite_number(first[metric_column]) is None:
+                return f"{spec.time_range or '当前统计周期'}没有可用的{SUPPORTED_METRICS[primary_metric]}数据。"
             return (
                 f"{spec.time_range or '当前统计周期'}的{SUPPORTED_METRICS[primary_metric]}为 "
                 f"{format_metric_value(primary_metric, first.get(metric_column))}。"
@@ -239,6 +250,48 @@ def _finite_number(value: Any) -> float | None:
     return number if isfinite(number) else None
 
 
+_ENGLISH_METRICS = {
+    "gmv": ("GMV", "currency"),
+    "orders": ("Order count", "count"),
+    "refunded_orders": ("Refunded order count", "count"),
+    "units": ("Quantity sold", "count"),
+    "avg_order_value": ("Average order value", "currency"),
+    "users": ("User count", "count"),
+    "registered_users": ("New registration count", "count"),
+    "paid_users": ("Purchasing customer count", "count"),
+    "repeat_users": ("Repeat customer count", "count"),
+    "repurchase_rate_pct": ("Repurchase rate", "percent"),
+    "current_gmv": ("Current GMV", "currency"),
+    "previous_gmv": ("Comparison period GMV", "currency"),
+    "gmv_change": ("GMV change", "currency"),
+    "change_pct": ("GMV change", "percent"),
+    "contribution_pct": ("Share of net GMV change", "percent"),
+    "share_pct": ("Share of total GMV", "percent"),
+    "stock": ("Quantity in stock", "count"),
+    "recommended_restock": ("Recommended restock quantity", "count"),
+}
+
+_ENGLISH_GROUPS = {
+    "channel": ("channel", {
+        "搜索": "Search", "推荐": "Recommendations", "直播": "Livestream", "广告": "Advertising",
+        "自然流量": "Organic traffic", "社群": "Community",
+    }),
+    "area": ("region", {
+        "华东": "East China", "华南": "South China", "华北": "North China", "西南": "Southwest China",
+        "华中": "Central China", "西北": "Northwest China", "东北": "Northeast China",
+    }),
+    "category": ("category", {
+        "美妆个护": "Beauty and personal care", "家居日用": "Home essentials", "数码配件": "Electronics accessories",
+        "食品饮料": "Food and beverages", "服饰鞋包": "Clothing, shoes and bags", "母婴玩具": "Baby products and toys",
+        "运动户外": "Sports and outdoors", "图书文创": "Books and creative goods",
+    }),
+    "vip_level": ("membership tier", {"普通": "Standard", "银卡": "Silver", "金卡": "Gold", "黑金": "Black Gold"}),
+    "product_name": ("product", {}),
+    "order_date": ("date", {}),
+    "order_month": ("month", {}),
+}
+
+
 def build_english_analysis(
     question: str, intent: str, rows: list[dict[str, Any]], query_spec: dict[str, Any] | None = None
 ) -> str:
@@ -247,7 +300,43 @@ def build_english_analysis(
         if year is not None:
             return f"The available data has no records matching the query for {year}."
         return "The query returned no rows. Try widening the time range or relaxing the filters."
-    return f"The query for '{question}' returned {len(rows)} rows. The top result is {rows[0]}."
+    first = rows[0]
+    group_columns = [column for column in _ENGLISH_GROUPS if column in first]
+    trend = group_columns in (["order_date"], ["order_month"])
+    primary_metric = next((column for column in _ENGLISH_METRICS if _finite_number(first.get(column)) is not None), None)
+    if trend and primary_metric and len(rows) > 1:
+        numeric_rows = (row for row in rows if _finite_number(row.get(primary_metric)) is not None)
+        first = max(numeric_rows, key=lambda row: _finite_number(row[primary_metric]))
+
+    details = []
+    for column, (label, kind) in _ENGLISH_METRICS.items():
+        value = _finite_number(first.get(column))
+        if value is None:
+            continue
+        if kind == "currency":
+            formatted = f"CNY {value:,.2f}"
+        elif kind == "percent":
+            formatted = f"{value:,.2f}%"
+        else:
+            formatted = f"{value:,.0f}"
+        details.append(f"{label} was {formatted}")
+
+    if not details:
+        if set(_ENGLISH_METRICS).intersection(first):
+            return "The query returned no usable metric values for the selected scope."
+        return f"The query returned {len(rows):,} result{'s' if len(rows) != 1 else ''}. See the results table for details."
+
+    groups = [
+        f"{label} {translations.get(str(first[column]), str(first[column]))}"
+        for column, (label, translations) in _ENGLISH_GROUPS.items() if first.get(column) is not None
+    ]
+    scope = f" for {', '.join(groups)}" if groups else ""
+    summary = f"{'. '.join(details)}{scope}."
+    if len(rows) == 1:
+        return summary
+    if trend:
+        return f"{summary} This period had the highest {_ENGLISH_METRICS[primary_metric][0]} among the {len(rows):,} periods returned."
+    return f"{summary} The results table includes {len(rows):,} groups."
 
 
 def format_money(value: Any) -> str:
