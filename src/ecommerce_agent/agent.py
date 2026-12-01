@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -12,7 +13,7 @@ from ecommerce_agent.language import detect_response_language
 from ecommerce_agent.llm import CompletionGateway, LLMResult, build_gateway
 from ecommerce_agent.rag import retrieve_rag_context
 from ecommerce_agent.schema_context import DEFAULT_SCHEMA_CONTEXT, METRIC_CONTEXT
-from ecommerce_agent.semantic import build_query_spec, validate_sql_semantics
+from ecommerce_agent.semantic import QuerySpec, has_explicit_grouping, validate_sql_semantics
 from ecommerce_agent.sql_tool import SQLExecutionResult, execute_sql
 from ecommerce_agent.text_to_sql import fallback_sql_plan, parse_sql_plan
 from ecommerce_agent.time_intelligence import campaign_match, explicit_calendar_year, parse_time_intent
@@ -61,9 +62,9 @@ def build_agent_graph(llm: CompletionGateway | None = None, sql_runner: SQLRunne
 
     def classify_intent(state: AgentState) -> AgentState:
         question = state["question"]
-        capability = match_capability(question)
         effective_question = resolve_follow_up(question, state.get("history"))
         inherited_spec = inherited_query_spec(question, state.get("history"))
+        capability = match_capability(question, has_query_context=bool(inherited_spec))
         intent = infer_intent(effective_question)
         response_language = detect_response_language(question)
         return {
@@ -100,12 +101,20 @@ def build_agent_graph(llm: CompletionGateway | None = None, sql_runner: SQLRunne
         }
 
     def generate_sql(state: AgentState) -> AgentState:
-        if state.get("capability") != "semantic_sql":
+        question = state["question"]
+        inherited = state.get("inherited_query_spec")
+        use_capability_plan = state.get("capability") != "semantic_sql"
+        grounded_follow_up = inherited and (not gateway.is_configured or has_explicit_grouping(question))
+        if use_capability_plan or grounded_follow_up:
             plan = fallback_sql_plan(
-                state["question"],
+                question,
                 state["intent"],
-                inherited_query_spec=state.get("inherited_query_spec"),
+                inherited_query_spec=inherited,
             )
+            if use_capability_plan:
+                trace = f"plan_capability:{state.get('capability')}"
+            else:
+                trace = "generate_sql:structured_follow_up" if gateway.is_configured else "generate_sql:fallback"
             return {
                 **state,
                 "intent": plan.intent,
@@ -116,12 +125,15 @@ def build_agent_graph(llm: CompletionGateway | None = None, sql_runner: SQLRunne
                 "candidate_sql": plan.candidate_sql,
                 "semantic_error": "",
                 "sql_error": "",
-                "trace": [*state.get("trace", []), f"plan_capability:{state.get('capability')}"],
+                "trace": [*state.get("trace", []), trace],
             }
+        metric_context = state["metric_context"]
+        if inherited:
+            metric_context += f"\n\n上一轮结构化查询参数：\n{json.dumps(inherited, ensure_ascii=False)}"
         result = gateway.complete(
-            question=state.get("effective_question", state["question"]),
+            question=question,
             schema_context=state["schema_context"],
-            metric_context=state["metric_context"],
+            metric_context=metric_context,
             intent=state["intent"],
             previous_sql=state.get("candidate_sql") if state.get("retry_count", 0) > 0 else None,
             sql_error=state.get("sql_error") if state.get("retry_count", 0) > 0 else None,
@@ -129,8 +141,8 @@ def build_agent_graph(llm: CompletionGateway | None = None, sql_runner: SQLRunne
         plan = parse_sql_plan(
             result.text,
             default_intent=state["intent"],
-            question=state["question"],
-            inherited_query_spec=state.get("inherited_query_spec"),
+            question=question,
+            inherited_query_spec=inherited,
         )
         return {
             **state,
@@ -153,16 +165,11 @@ def build_agent_graph(llm: CompletionGateway | None = None, sql_runner: SQLRunne
                 "semantic_error": "",
                 "trace": [*state.get("trace", []), "validate_semantics:skipped"],
             }
-        spec = build_query_spec(
-            state["question"],
-            state.get("query_spec", {}),
-            inherited=state.get("inherited_query_spec"),
-        )
+        spec = QuerySpec.from_dict(plan["query_spec"])
         validation = validate_sql_semantics(spec, state["candidate_sql"])
         semantic_error = validation.message if not validation.ok else ""
         return {
             **state,
-            "query_spec": spec.to_dict(),
             "semantic_error": semantic_error,
             "sql_error": semantic_error,
             "trace": [
@@ -245,7 +252,7 @@ def build_agent_graph(llm: CompletionGateway | None = None, sql_runner: SQLRunne
                 "trace": [*state.get("trace", []), f"summarize_result:{deterministic_summary}"],
             }
         result = gateway.summarize(
-            question=state.get("effective_question", state["question"]),
+            question=state["question"],
             intent=state["intent"],
             plan=state.get("plan", {}),
             columns=state.get("columns", []),

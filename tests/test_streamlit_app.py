@@ -13,6 +13,7 @@ def test_analysis_and_history_survive_widget_reruns(monkeypatch, caplog):
         return {
             "answer": f"第 {len(calls)} 次分析结论",
             "intent": "sales_overview",
+            "query_spec": {"capability": "semantic_sql", "metrics": ("gmv",)},
             "rows": [{"channel": "搜索", "gmv": 120.0}],
             "columns": ["channel", "gmv"],
             "chart": {"type": "bar", "x": "channel", "y": "gmv"},
@@ -43,6 +44,7 @@ def test_analysis_and_history_survive_widget_reruns(monkeypatch, caplog):
     assert app.markdown[0].value == "第 2 次分析结论"
     assert calls[1][0] == "各渠道销售额"
     assert [turn.question for turn in calls[1][1]] == [original_question]
+    assert calls[1][1][0].query_spec["metrics"] == ("gmv",)
     history = next(expander for expander in app.expander if expander.label == "会话历史")
     assert [element.value for element in history.text] == [f"问题：{original_question}", "问题：各渠道销售额"]
     assert [element.value for element in history.markdown] == ["第 1 次分析结论", "第 2 次分析结论"]

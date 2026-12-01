@@ -9,7 +9,13 @@ from ecommerce_agent.conversation import is_ambiguous_metric_question
 from ecommerce_agent.dimension_filters import DIMENSION_FILTER_COLUMNS
 from ecommerce_agent.language import detect_response_language
 from ecommerce_agent.semantic import USER_METRICS, QuerySpec, build_query_spec, compile_query_spec
-from ecommerce_agent.time_intelligence import build_sales_overview_sql, campaign_match, explicit_calendar_year, parse_time_intent
+from ecommerce_agent.time_intelligence import (
+    build_sales_overview_sql,
+    campaign_match,
+    explicit_calendar_year,
+    is_time_only_question,
+    parse_time_intent,
+)
 
 
 FEW_SHOTS = """
@@ -89,6 +95,7 @@ def parse_sql_plan(
     if overview_plan := _plan_sales_comparison(spec, question):
         return overview_plan
     candidate_sql = str(payload.get("candidate_sql") or "")
+    time_intent = parse_time_intent(spec.time_range or "")
     force_compiled = (
         spec.analysis_type in {"contribution", "share"}
         or spec.capability != "semantic_sql"
@@ -98,7 +105,9 @@ def parse_sql_plan(
         or spec.needs_clarification
         or campaign_match(spec.time_range or "")
         or explicit_calendar_year(spec.time_range or "")
-        or (not spec.dimensions and parse_time_intent(spec.time_range or "").period_offset != 0)
+        or (bool(inherited_query_spec) and is_time_only_question(question))
+        or time_intent.calendar_month is not None
+        or (not spec.dimensions and time_intent.period_offset != 0)
         or ((spec.dimensions or spec.time_range) and detect_response_language(question) == "en")
         or USER_METRICS.intersection(spec.metrics)
         or "refunded_orders" in spec.metrics

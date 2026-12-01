@@ -18,6 +18,7 @@ from ecommerce_agent.language import detect_response_language
 from ecommerce_agent.time_intelligence import (
     build_period_predicates,
     campaign_match,
+    is_time_only_question,
     needs_time_clarification,
     parse_time_intent,
 )
@@ -137,10 +138,16 @@ _ENGLISH_GROUPS = {
     "month": "order_month",
 }
 _ENGLISH_GROUP_WORDS = r"[a-z]+(?:\s+levels?)?"
-_ENGLISH_GROUP = re.compile(
-    rf"\bby\s+({_ENGLISH_GROUP_WORDS}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+){_ENGLISH_GROUP_WORDS})*)",
+_ENGLISH_GROUP_SEPARATOR = r"\s*,\s*(?:and\s+)?|\s+and\s+"
+_ENGLISH_GROUP_LIST = rf"{_ENGLISH_GROUP_WORDS}(?:(?:{_ENGLISH_GROUP_SEPARATOR}){_ENGLISH_GROUP_WORDS})*"
+_ENGLISH_GROUP = re.compile(rf"\bby\s+({_ENGLISH_GROUP_LIST})", re.IGNORECASE)
+_ENGLISH_SHARE_NOUN = r"(?:shares?|percentages?|percent|proportions?|mix)"
+_ENGLISH_SHARE_PHRASE = re.compile(rf"\b{_ENGLISH_SHARE_NOUN}\s+(?:of|by)\b", re.IGNORECASE)
+_ENGLISH_SHARE_AFTER_METRIC = re.compile(
+    rf"\s+(?:breakdown\s+)?{_ENGLISH_SHARE_NOUN}\b(?!\s+(?:change|growth|increase|decrease|decline)\b)",
     re.IGNORECASE,
 )
+_ENGLISH_SHARE_GROUP = re.compile(rf"\b({_ENGLISH_GROUP_LIST})\s+{_ENGLISH_SHARE_NOUN}\s+of\b", re.IGNORECASE)
 _ENGLISH_TOP_GROUP = re.compile(
     rf"\btop(?:\s*\d+)?\s+({'|'.join(group.replace(' ', r'\s+') for group in _ENGLISH_GROUPS)})\b",
     re.IGNORECASE | re.ASCII,
@@ -188,6 +195,18 @@ class QuerySpec:
     needs_clarification: bool = False
     clarifying_question: str = ""
 
+    @classmethod
+    def from_dict(cls, value: dict[str, Any]) -> QuerySpec:
+        return cls(
+            **{
+                **value,
+                "metrics": tuple(value.get("metrics", ())),
+                "dimensions": tuple(value.get("dimensions", ())),
+                "filters": tuple(QueryFilter(**item) for item in value.get("filters", ())),
+                "assumptions": tuple(value.get("assumptions", ())),
+            }
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -223,9 +242,9 @@ def build_query_spec(
     replacing "复购率" with GMV or dropping a requested dimension.
     """
 
-    payload = payload or {}
     inherited = inherited or {}
-    capability = match_capability(question)
+    payload = {} if inherited and is_time_only_question(question) else payload or {}
+    capability = match_capability(question, has_query_context=bool(inherited))
     english = detect_response_language(question) == "en"
     if capability.capability == "inventory_forecast":
         return QuerySpec(
@@ -273,6 +292,8 @@ def build_query_spec(
 
     metrics = explicit_metrics or supplied_metrics or inherited_metrics
     dimensions = explicit_dimensions or supplied_dimensions or inherited_dimensions
+    if english and explicit_analysis == "share":
+        dimensions = explicit_dimensions or inherited_dimensions
     if not explicit_dimensions and {"registered_users", "refunded_orders"}.intersection(explicit_metrics):
         dimensions = inherited_dimensions
     if not metrics and not unsupported_metric and _can_default_to_gmv(question, dimensions):
@@ -375,10 +396,18 @@ def build_query_spec(
             "Please query refunded orders and paid-order metrics separately."
             if english else "退款订单数和已支付订单指标使用不同口径，请分别查询。"
         )
-    elif analysis_type == "share" and (
-        metrics != ("gmv",) or len(dimensions) != 1 or comparison or "市场份额" in question
-    ):
-        clarification = "目前只支持按单个维度统计同一周期内的销售额占比，例如各渠道销售额占比。请明确要比较的口径。"
+    elif analysis_type == "share":
+        market_share = "市场份额" in question or re.search(r"\bmarket\s+shares?\b", question, re.IGNORECASE)
+        if metrics != ("gmv",) or len(dimensions) != 1 or comparison or market_share:
+            if not english:
+                clarification = "目前只支持按单个维度统计同一周期内的销售额占比，例如各渠道销售额占比。请明确要比较的口径。"
+            elif not dimensions and metrics == ("gmv",) and not (comparison or market_share):
+                clarification = "Which breakdown should the revenue share use? For example, channel, region, or category."
+            else:
+                clarification = (
+                    "I can calculate each group's share of total revenue for one period. "
+                    "Try asking for revenue share by channel."
+                )
     elif USER_METRICS.intersection(metrics) and (
         set(metrics) - USER_METRICS
         or set(dimensions) - {"vip_level", "area", "order_date", "order_month"}
@@ -964,6 +993,11 @@ def _detect_metrics(question: str) -> tuple[tuple[str, ...], str | None]:
     return metrics, None
 
 
+def has_explicit_grouping(question: str) -> bool:
+    _, grouping_question, _ = extract_dimension_filters(question)
+    return bool(_detect_dimensions(grouping_question))
+
+
 def _detect_dimensions(question: str) -> tuple[str, ...]:
     text = question.lower().replace(" ", "")
     dimensions: list[str] = []
@@ -973,7 +1007,7 @@ def _detect_dimensions(question: str) -> tuple[str, ...]:
         dimensions.append("product")
     if "渠道" in text:
         dimensions.append("channel")
-    if any(token in text for token in ("哪个地区", "哪些地区", "哪个区域", "哪些区域", "哪个大区", "各地区", "各区域", "各大区")):
+    if re.search(r"(?:各|哪个|哪些|按|查看|看看|换成|改成|和|与|、)(?:地区|区域|大区)|(?:地区|区域|大区)呢", text):
         dimensions.append("area")
     if "会员等级" in text or "vip等级" in text:
         dimensions.append("vip_level")
@@ -996,11 +1030,17 @@ def _english_group_labels(question: str) -> tuple[str, ...]:
     ):
         if metric := ENGLISH_METRIC.match(question, rank_by.end()):
             question = question[:rank_by.start()] + question[metric.end():]
-    return tuple(
+    question = question.lower()
+    groups = [
         " ".join(group.split())
-        for groups in _ENGLISH_GROUP.findall(question.lower())
-        for group in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+", groups)
-    )
+        for labels in _ENGLISH_GROUP.findall(question)
+        for group in re.split(_ENGLISH_GROUP_SEPARATOR, labels)
+    ]
+    for prefix in _ENGLISH_SHARE_GROUP.findall(question):
+        prefix_groups = [" ".join(group.split()) for group in re.split(_ENGLISH_GROUP_SEPARATOR, prefix)]
+        if any(group in _ENGLISH_GROUPS for group in prefix_groups):
+            groups.extend(prefix_groups)
+    return tuple(groups)
 
 
 def _payload_filters(value: Any) -> tuple[QueryFilter, ...]:
@@ -1050,7 +1090,11 @@ def _detect_analysis_type(question: str) -> str | None:
     text = question.lower().replace(" ", "")
     if any(token in text for token in ("贡献来源", "主要贡献", "增长贡献", "拉动", "驱动")):
         return "contribution"
-    if any(token in text for token in ("占比", "份额", "构成", "销售结构")):
+    if (
+        any(token in text for token in ("占比", "份额", "构成", "销售结构"))
+        or _ENGLISH_SHARE_PHRASE.search(question)
+        or any(_ENGLISH_SHARE_AFTER_METRIC.match(question, match.end()) for match in ENGLISH_METRIC.finditer(question))
+    ):
         return "share"
     return None
 

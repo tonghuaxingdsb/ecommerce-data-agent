@@ -4,7 +4,7 @@ from math import isfinite
 from typing import Any
 
 from ecommerce_agent.semantic import DIMENSION_RESULT_COLUMNS, METRIC_RESULT_COLUMNS, SUPPORTED_DIMENSIONS, SUPPORTED_METRICS, USER_METRICS, QuerySpec, build_query_spec
-from ecommerce_agent.time_intelligence import campaign_match, explicit_calendar_year, parse_time_intent
+from ecommerce_agent.time_intelligence import campaign_match, explicit_calendar_year, is_time_only_question, parse_time_intent
 
 
 def build_fallback_analysis(
@@ -32,7 +32,7 @@ def is_usable_analysis(text: str, language: str) -> bool:
 def build_chinese_analysis(
     question: str, intent: str, rows: list[dict[str, Any]], query_spec: dict[str, Any] | None = None
 ) -> str:
-    spec = build_query_spec(question, query_spec)
+    spec = build_query_spec(question, query_spec, inherited=query_spec if is_time_only_question(question) else None)
     if not rows:
         if campaign_match(spec.time_range or ""):
             return f"现有数据在{spec.time_range}当天未返回符合查询条件的记录。"
