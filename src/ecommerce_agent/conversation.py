@@ -5,6 +5,7 @@ from threading import Lock
 from typing import Any, Iterable
 
 from ecommerce_agent.capabilities import requires_fresh_context
+from ecommerce_agent.time_intelligence import is_time_only_question
 
 
 @dataclass(frozen=True)
@@ -40,8 +41,16 @@ def is_follow_up_question(
     question: str,
     history: Iterable[ConversationTurn | dict[str, Any]] | None,
 ) -> bool:
-    if not list(history or []):
+    turns = list(history or [])
+    if not turns:
         return False
+    if is_time_only_question(question):
+        previous = turns[-1]
+        spec = previous.query_spec if isinstance(previous, ConversationTurn) else previous.get("query_spec", {})
+        return bool(
+            isinstance(spec, dict) and spec.get("capability") == "semantic_sql"
+            and spec.get("metrics") and not spec.get("needs_clarification")
+        )
     if requires_fresh_context(question):
         return False
     text = question.strip().lower().replace(" ", "")
@@ -72,8 +81,8 @@ def is_follow_up_question(
     explicit_metrics = ("销售额", "gmv", "成交额", "金额", "订单量", "订单数", "销量", "件数", "客单价", "复购率", "复购", "转化率", "利润", "毛利", "新增用户", "注册用户", "退款订单", "会员等级分布", "卖得最差", "卖得最少", "卖得最好", "卖得最多")
     if any(metric in text for metric in explicit_metrics):
         return False
-    dimensions = ("商品", "货品", "sku", "类目", "品类", "渠道", "地区", "区域", "会员等级")
-    ranking_or_breakdown = ("top", "最高", "最低", "排名", "排行", "哪些", "什么", "哪个", "分别", "按")
+    dimensions = ("商品", "货品", "sku", "类目", "品类", "渠道", "地区", "区域", "大区", "会员等级")
+    ranking_or_breakdown = ("top", "最高", "最低", "排名", "排行", "哪些", "什么", "哪个", "分别", "按", "换成", "改成", "看看")
     return any(dimension in text for dimension in dimensions) and any(marker in text for marker in ranking_or_breakdown)
 
 

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from ecommerce_agent.agent import build_agent_graph
 from ecommerce_agent.llm import RuleBasedGateway
 from ecommerce_agent.sql_tool import SQLExecutionResult
+from ecommerce_agent.text_to_sql import fallback_sql_plan, parse_sql_plan
 
 
 @pytest.mark.parametrize(
@@ -62,3 +65,66 @@ def test_english_clarification_and_scope_messages_do_not_run_sql(question, capab
     assert result["query_spec"]["capability"] == capability
     assert result["candidate_sql"] == ""
     assert answer_fragment in result["answer"]
+
+
+@pytest.mark.parametrize(
+    ("question", "dimension", "column"),
+    [
+        ("revenue share by channel last month", "channel", "channel"),
+        ("sales share by region last month", "area", "area"),
+        ("channel share of revenue last month", "channel", "channel"),
+        ("percentage of sales by category last month", "category", "category"),
+        ("sales mix by channel last month", "channel", "channel"),
+    ],
+)
+def test_english_share_executes_percentage_query_and_renders_percentage(question, dimension, column):
+    def run_sql(sql):
+        return SQLExecutionResult(
+            ok=True,
+            sql=sql,
+            executable_sql=sql,
+            columns=[column, "gmv", "share_pct"],
+            rows=[{column: "Example", "gmv": 42, "share_pct": 21.50}],
+            row_count=1,
+            elapsed_ms=1.0,
+        )
+
+    result = build_agent_graph(llm=RuleBasedGateway(), sql_runner=run_sql).invoke({"question": question})
+
+    assert result["query_spec"]["analysis_type"] == "share"
+    assert result["query_spec"]["dimensions"] == (dimension,)
+    assert result["query_spec"]["time_range"] == "上个月"
+    assert "SUM(SUM(o.amount)) OVER ()" in result["executed_sql"]
+    assert (result["chart"]["x"], result["chart"]["y"]) == (column, "share_pct")
+    assert "21.50%" in result["answer"]
+
+
+@pytest.mark.parametrize("question", ["revenue share last month", "What percentage of sales was last month?"])
+def test_english_share_requires_a_breakdown_even_if_model_guesses_one(question):
+    payload = json.dumps({"query_spec": {"dimensions": ["channel"]}, "candidate_sql": "SELECT 1"})
+    for plan in (
+        fallback_sql_plan(question, "sales_overview"),
+        parse_sql_plan(payload, "sales_overview", question),
+    ):
+        assert plan.query_spec["analysis_type"] == "share"
+        assert plan.needs_clarification
+        assert "Which breakdown" in plan.clarifying_question
+        assert plan.candidate_sql == ""
+
+
+@pytest.mark.parametrize("question", ["order share by channel", "market share by channel", "channel and region share of revenue"])
+def test_unsupported_english_share_asks_for_supported_scope(question):
+    plan = fallback_sql_plan(question, "sales_overview")
+
+    assert plan.query_spec["analysis_type"] == "share"
+    assert plan.needs_clarification
+    assert "share of total revenue" in plan.clarifying_question
+    assert plan.candidate_sql == ""
+
+
+def test_english_verb_share_does_not_change_revenue_metric():
+    plan = fallback_sql_plan("Please share sales by channel last month", "sales_overview")
+
+    assert not plan.needs_clarification
+    assert plan.query_spec["analysis_type"] == "aggregate"
+    assert plan.chart_y == "gmv"

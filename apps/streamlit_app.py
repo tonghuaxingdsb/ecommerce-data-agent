@@ -37,7 +37,12 @@ if run_clicked and question:
             }
         )
         history.append(
-            ConversationTurn(question=question, answer=result.get("answer", ""), intent=result.get("intent", ""))
+            ConversationTurn(
+                question=question,
+                answer=result.get("answer", ""),
+                intent=result.get("intent", ""),
+                query_spec=result.get("query_spec", {}),
+            )
         )
         st.session_state.last_result = result
 

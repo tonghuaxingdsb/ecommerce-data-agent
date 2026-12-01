@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from ecommerce_agent.language import detect_response_language
+from ecommerce_agent.time_intelligence import is_time_only_question
 
 
 @dataclass(frozen=True)
@@ -78,7 +79,7 @@ _ENGLISH_UNSUPPORTED_DATA_TERMS = re.compile(
 )
 
 
-def match_capability(question: str) -> CapabilityDecision:
+def match_capability(question: str, *, has_query_context: bool = False) -> CapabilityDecision:
     """Map an open-ended request to a registered executable capability.
 
     This is deliberately a coarse task/capability match rather than a catalogue
@@ -145,7 +146,7 @@ def match_capability(question: str) -> CapabilityDecision:
             task_type="unsupported_business", capability="unsupported_business", supported=False, inherit_context=False,
             reason=reason,
         )
-    if not in_scope:
+    if not in_scope and not (has_query_context and is_time_only_question(question)):
         return CapabilityDecision(
             task_type="out_of_scope", capability="out_of_scope", supported=False, inherit_context=False,
             reason=scope_reason,

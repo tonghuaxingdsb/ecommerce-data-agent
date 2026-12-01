@@ -18,6 +18,7 @@ class TimeIntent:
     campaign_year: int | None = None
     calendar_year: int | None = None
     explicit: bool = False
+    calendar_month: int | None = None
 
 
 _CAMPAIGN_PATTERN = re.compile(r"(?:(?P<year>[12]\d{3})年?)?(?P<event>双十一|双11|(?<![\d近])618(?![\d天日]))")
@@ -42,6 +43,15 @@ _ENGLISH_RELATIVE = {
     "last quarter": "上季度",
 }
 _ROLLING_DAYS_PATTERN = re.compile(r"(?:近|最近)\s*(\d+)\s*(?:天|日)")
+_NUMBERED_MONTH = re.compile(
+    r"(?<![0-9０-９])([1-9]|1[0-2])\s*月(?!\s*(?:[0-9０-９一二三四五六七八九十]|底|初|份?至|份?到))"
+)
+_OTHER_MONTH_SCOPE = re.compile(
+    r"(?:[1-9]\d{3}\s*年|近|过去|未来|接下来|前)\s*[0-9０-９一二三四五六七八九十]+\s*月"
+)
+_RELATIVE_PERIOD = re.compile(
+    r"上(?:个)?月|本月|这个月|上周|上星期|本周|这周|这个星期|上季度|本季度|这个季度|去年|今年|昨天|今天"
+)
 _ENGLISH_DATE = re.compile(
     r"\b(?:" + "|".join(_ENGLISH_RELATIVE) + r"|(?:last|past) +(?P<days>\d+) +days?)\b"
 )
@@ -62,18 +72,32 @@ def explicit_calendar_year(question: str) -> int | None:
     return int(match[1]) if match else None
 
 
+def is_time_only_question(question: str) -> bool:
+    text = " ".join(question.strip().rstrip("？?。.!！").split()).lower()
+    text = re.sub(r"^(?:那\s*|(?:what|how)\s+about\s+|and\s+)", "", text)
+    text = re.sub(r"\s*呢$", "", text)
+    return any(pattern.fullmatch(text) for pattern in (
+        _RELATIVE_PERIOD, _NUMBERED_MONTH, _ROLLING_DAYS_PATTERN, _ENGLISH_DATE, _ENGLISH_YEAR, _YEAR_PATTERN,
+    ))
+
+
 def needs_time_clarification(question: str) -> bool:
     text = " ".join(question.lower().split())
     # A named campaign can include its year. Count it as one expression.
     without_campaigns = re.sub(r"(?:[12]\d{3}\s*年)?\s*(?:双十一|双11|(?<![\d近])618(?![\d天日]))", "", text)
+    if _OTHER_MONTH_SCOPE.search(without_campaigns):
+        return True
     explicit_count = sum(
         len(pattern.findall(without_campaigns))
-        for pattern in (_ENGLISH_DATE, _ENGLISH_YEAR, _YEAR_PATTERN, _ROLLING_DAYS_PATTERN)
+        for pattern in (_ENGLISH_DATE, _ENGLISH_YEAR, _YEAR_PATTERN, _ROLLING_DAYS_PATTERN, _NUMBERED_MONTH)
     )
-    if explicit_count > 1 or (explicit_count and without_campaigns != text):
+    if explicit_count > 1 or (explicit_count and without_campaigns != text) or (
+        _NUMBERED_MONTH.search(without_campaigns) and _RELATIVE_PERIOD.search(without_campaigns)
+    ):
         return True
     remaining = _ENGLISH_YEAR.sub("", _ENGLISH_DATE.sub("", without_campaigns))
-    return bool(_UNSUPPORTED_DATE.search(_ROLLING_DAYS_PATTERN.sub("", remaining)))
+    remaining = _ROLLING_DAYS_PATTERN.sub("", remaining)
+    return bool(_UNSUPPORTED_DATE.search(_NUMBERED_MONTH.sub("", remaining)))
 
 
 def parse_time_intent(question: str) -> TimeIntent:
@@ -85,6 +109,8 @@ def parse_time_intent(question: str) -> TimeIntent:
     text = re.sub(r"\s+", "", question.lower())
     day_match = _ROLLING_DAYS_PATTERN.search(text)
     calendar_year = explicit_calendar_year(question)
+    month_match = None if _OTHER_MONTH_SCOPE.search(question) else _NUMBERED_MONTH.search(question)
+    calendar_month = int(month_match[1]) if month_match else None
     explicit = True
     calendar_period: str | None = None
     period_offset = 0
@@ -101,6 +127,9 @@ def parse_time_intent(question: str) -> TimeIntent:
     elif calendar_year:
         days, label = 365, f"{calendar_year}年"
         calendar_period = "year"
+    elif calendar_month:
+        days, label = 30, f"{calendar_month}月"
+        calendar_period = "month"
     elif day_match:
         days = max(1, min(int(day_match.group(1)), 366))
         label = f"近 {days} 天"
@@ -143,7 +172,7 @@ def parse_time_intent(question: str) -> TimeIntent:
     return TimeIntent(
         window_days=days, comparison=comparison, label=label, calendar_period=calendar_period,
         period_offset=period_offset, campaign_day=campaign_day, campaign_year=campaign_year,
-        calendar_year=calendar_year, explicit=explicit,
+        calendar_year=calendar_year, explicit=explicit, calendar_month=calendar_month,
     )
 
 
@@ -169,6 +198,10 @@ def build_period_predicates(time_intent: TimeIntent, date_column: str = "o.order
     anchor = "end_date"
     if time_intent.calendar_year:
         anchor = f"make_date({time_intent.calendar_year}, 1, 1)"
+    elif time_intent.calendar_month:
+        month = time_intent.calendar_month
+        year = f"EXTRACT(YEAR FROM end_date)::int - CASE WHEN EXTRACT(MONTH FROM end_date) < {month} THEN 1 ELSE 0 END"
+        anchor = f"make_date({year}, {month}, 1)"
     elif time_intent.period_offset:
         unit = "3 months" if time_intent.calendar_period == "quarter" else f"{abs(time_intent.period_offset)} {time_intent.calendar_period}"
         anchor = f"end_date - INTERVAL '{unit}'"
