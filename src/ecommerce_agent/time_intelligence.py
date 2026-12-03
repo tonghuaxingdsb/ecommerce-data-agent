@@ -19,13 +19,18 @@ class TimeIntent:
     calendar_year: int | None = None
     explicit: bool = False
     calendar_month: int | None = None
+    campaign_year_offset: int | None = None
 
 
-_CAMPAIGN_PATTERN = re.compile(r"(?:(?P<year>[12]\d{3})年?)?(?P<event>双十一|双11|(?<![\d近])618(?![\d天日]))")
+_CAMPAIGN_YEAR_OFFSETS = {"前年": -2, "去年": -1, "今年": 0, "明年": 1}
+_CAMPAIGN_PATTERN = re.compile(
+    r"(?:(?:(?<!\d)(?P<year>[12]\d{3})\s*年?|(?P<relative_year>(?<!大)前年|去年|今年|明年))\s*(?:的\s*)?)?"
+    r"(?P<event>双\s*(?:十一|11)|(?<![\d近])618(?!\d|\s*[天日]))"
+)
 
 
 def campaign_match(question: str) -> re.Match[str] | None:
-    return _CAMPAIGN_PATTERN.search(question.replace(" ", ""))
+    return _CAMPAIGN_PATTERN.search(question)
 
 
 _YEAR_PATTERN = re.compile(r"(?<!\d)([1-9]\d{3})\s*年(?!\s*[0-9０-９一二三四五六七八九十]+\s*月)")
@@ -78,20 +83,24 @@ def is_time_only_question(question: str) -> bool:
     text = re.sub(r"\s*呢$", "", text)
     return any(pattern.fullmatch(text) for pattern in (
         _RELATIVE_PERIOD, _NUMBERED_MONTH, _ROLLING_DAYS_PATTERN, _ENGLISH_DATE, _ENGLISH_YEAR, _YEAR_PATTERN,
+        _CAMPAIGN_PATTERN,
     ))
 
 
 def needs_time_clarification(question: str) -> bool:
     text = " ".join(question.lower().split())
-    # A named campaign can include its year. Count it as one expression.
-    without_campaigns = re.sub(r"(?:[12]\d{3}\s*年)?\s*(?:双十一|双11|(?<![\d近])618(?![\d天日]))", "", text)
+    # An event and its attached year form one expression.
+    without_campaigns, campaign_count = _CAMPAIGN_PATTERN.subn("", text)
+    other_periods = re.sub(r"同比\s*去年(?:同期)?|去年\s*同比|去年同期", "", without_campaigns)
+    if campaign_count > 1 or (campaign_count and _RELATIVE_PERIOD.search(other_periods)):
+        return True
     if _OTHER_MONTH_SCOPE.search(without_campaigns):
         return True
     explicit_count = sum(
         len(pattern.findall(without_campaigns))
         for pattern in (_ENGLISH_DATE, _ENGLISH_YEAR, _YEAR_PATTERN, _ROLLING_DAYS_PATTERN, _NUMBERED_MONTH)
     )
-    if explicit_count > 1 or (explicit_count and without_campaigns != text) or (
+    if explicit_count > 1 or (explicit_count and campaign_count) or (
         _NUMBERED_MONTH.search(without_campaigns) and _RELATIVE_PERIOD.search(without_campaigns)
     ):
         return True
@@ -114,16 +123,21 @@ def parse_time_intent(question: str) -> TimeIntent:
     explicit = True
     calendar_period: str | None = None
     period_offset = 0
-    event = campaign_match(text)
+    event = campaign_match(question)
     campaign_day = None
     campaign_year = None
+    campaign_year_offset = None
     if event:
-        name = event["event"]
+        name = "618" if event["event"] == "618" else "双十一"
         campaign_day = (6, 18) if name == "618" else (11, 11)
         campaign_year = int(event["year"]) if event["year"] else None
-        days, label = 1, "618" if name == "618" else "双十一"
-        if campaign_year:
-            label = f"{campaign_year}年{label}"
+        relative_year = event["relative_year"]
+        days, label = 1, name
+        if campaign_year is not None:
+            label = f"{campaign_year}年{name}"
+        elif relative_year is not None:
+            campaign_year_offset = _CAMPAIGN_YEAR_OFFSETS[relative_year]
+            label = f"{relative_year}{name}"
     elif calendar_year:
         days, label = 365, f"{calendar_year}年"
         calendar_period = "year"
@@ -173,6 +187,7 @@ def parse_time_intent(question: str) -> TimeIntent:
         window_days=days, comparison=comparison, label=label, calendar_period=calendar_period,
         period_offset=period_offset, campaign_day=campaign_day, campaign_year=campaign_year,
         calendar_year=calendar_year, explicit=explicit, calendar_month=calendar_month,
+        campaign_year_offset=campaign_year_offset,
     )
 
 
@@ -186,12 +201,16 @@ def build_period_predicates(time_intent: TimeIntent, date_column: str = "o.order
     """Build current and comparison predicates for reusable dimensional analysis."""
     if time_intent.campaign_day:
         month, day = time_intent.campaign_day
-        if time_intent.campaign_year:
+        anchor_year = "EXTRACT(YEAR FROM end_date)::int"
+        if time_intent.campaign_year is not None:
             event_date = f"make_date({time_intent.campaign_year}, {month}, {day})"
+        elif time_intent.campaign_year_offset is not None:
+            year = f"{anchor_year} + ({time_intent.campaign_year_offset})"
+            event_date = f"make_date({year}, {month}, {day})"
         else:
-            year = "EXTRACT(YEAR FROM end_date)::int"
-            this_year = f"make_date({year}, {month}, {day})"
-            event_date = f"(CASE WHEN {this_year} <= end_date THEN {this_year} ELSE make_date({year} - 1, {month}, {day}) END)"
+            this_year = f"make_date({anchor_year}, {month}, {day})"
+            previous_year = f"make_date({anchor_year} - 1, {month}, {day})"
+            event_date = f"(CASE WHEN {this_year} <= end_date THEN {this_year} ELSE {previous_year} END)"
         interval = "1 year" if time_intent.comparison == "yoy" else "1 day"
         return f"{date_column} = {event_date}", f"{date_column} = ({event_date} - INTERVAL '{interval}')::date"
     days = time_intent.window_days

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 
 from sqlglot import exp, parse_one
 from sqlglot.errors import SqlglotError
@@ -20,6 +21,22 @@ DIMENSION_FILTER_COLUMNS = {
     "category": "p.category",
     "vip_level": "u.vip_level",
     "brand": "p.brand",
+}
+
+_FILTER_LABELS_EN = {
+    "area": "Region",
+    "channel": "Channel",
+    "category": "Category",
+    "vip_level": "Membership tier",
+    "brand": "Brand",
+}
+
+_FILTER_VALUE_LABELS_ZH = {
+    "area": "{value}地区",
+    "channel": "{value}渠道",
+    "category": "「{value}」类目",
+    "vip_level": "{value}会员",
+    "brand": "「{value}」品牌",
 }
 
 DIMENSION_FILTER_JOINS = {
@@ -59,6 +76,21 @@ _QUOTED_VALUE = r'''[“「\x22](?P<value>[^”」\x22\r\n]+)[”」\x22]'''
 
 def dimension_filter_value(field: str, value: str) -> str:
     return _VALUES[field].get(value) or value
+
+
+def format_dimension_scope(filters: Iterable[Mapping[str, str]], language: str) -> str:
+    values = {
+        item["field"]: " ".join(item["value"].split())
+        for item in filters
+        if item.get("field") in DIMENSION_FILTER_COLUMNS and item.get("operator") == "=" and item.get("value")
+    }
+    if language == "zh":
+        return "·".join(
+            template.format(value=values[field])
+            for field, template in _FILTER_VALUE_LABELS_ZH.items()
+            if field in values
+        )
+    return ", ".join(f"{label} = {values[field]}" for field, label in _FILTER_LABELS_EN.items() if field in values)
 
 
 def extract_dimension_filters(question: str) -> tuple[dict[str, str], str, tuple[str, ...]]:

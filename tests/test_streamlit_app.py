@@ -16,7 +16,7 @@ def test_analysis_and_history_survive_widget_reruns(monkeypatch, caplog):
             "query_spec": {"capability": "semantic_sql", "metrics": ("gmv",)},
             "rows": [{"channel": "搜索", "gmv": 120.0}],
             "columns": ["channel", "gmv"],
-            "chart": {"type": "bar", "x": "channel", "y": "gmv"},
+            "chart": {"type": "bar", "x": "channel", "y": "gmv", "title": "各渠道销售额（华东地区）"},
         }
 
     monkeypatch.setattr(agent_graph, "invoke", invoke)
@@ -31,6 +31,7 @@ def test_analysis_and_history_survive_widget_reruns(monkeypatch, caplog):
         assert app.markdown[0].value == "第 1 次分析结论"
         assert app.dataframe[0].value.to_dict("records") == [{"channel": "搜索", "gmv": 120.0}]
         assert len(app.get("vega_lite_chart")) == 1
+        assert app.text[0].value == "各渠道销售额（华东地区）"
 
     assert_first_result()
     app.selectbox[0].select_index(2).run()

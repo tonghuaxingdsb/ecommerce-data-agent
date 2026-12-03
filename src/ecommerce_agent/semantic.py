@@ -736,14 +736,19 @@ WHERE {' AND '.join(where_parts)}{group_by}{coverage}{order_by}{limit}
     metric_label = "、".join(SUPPORTED_METRICS[item] for item in spec.metrics)
     if is_share:
         metric_label = "销售额占比"
-    status_label = " paid " if status == "paid" else ""
     period_label = spec.time_range or "全部可用周期"
+    metric_scope = f"{period_label}的"
+    if status == "paid":
+        if any(item.field in DIMENSION_FILTER_COLUMNS for item in spec.filters):
+            metric_scope = f"{period_label}内已支付订单的"
+        else:
+            metric_scope += " paid "
     chart_x = DIMENSION_RESULT_COLUMNS.get(spec.dimensions[0]) if spec.dimensions else None
     chart_y = "share_pct" if is_share else METRIC_RESULT_COLUMNS.get(spec.metrics[0])
     chart_type = "line" if spec.dimensions in {("order_date",), ("order_month",)} else "bar" if spec.dimensions else "table"
     return CompiledQuery(
         sql=sql,
-        summary=f"按{dimension_label}统计{period_label}的{status_label}{metric_label}。",
+        summary=f"按{dimension_label}统计{metric_scope}{metric_label}。",
         chart_type=chart_type,
         chart_x=chart_x,
         chart_y=chart_y,
@@ -957,6 +962,30 @@ def _order_by_fragment(spec: QuerySpec) -> str:
     return f"\nORDER BY {column} {spec.sort_direction.upper()}{secondary}"
 
 
+_QUESTION_METRIC_ALIASES = {
+    "repurchase_rate": ("复购率", "复购"),
+    "avg_order_value": ("客单价",),
+    "units": ("销量", "件数"),
+    "orders": ("订单量", "订单数", "单量"),
+    "gmv": ("销售额", "成交额", "金额"),
+}
+
+
+def metrics_in_question_order(question: str, metrics: tuple[str, ...]) -> tuple[str, ...]:
+    """Use mention order for display while preserving the plan's metric order."""
+    text = question.lower().replace(" ", "")
+    positions = {
+        metric: min((index for alias in aliases if (index := text.find(alias)) >= 0), default=len(text))
+        for metric, aliases in _QUESTION_METRIC_ALIASES.items()
+    }
+    for match in ENGLISH_METRIC.finditer(question):
+        metric = match.lastgroup
+        if metric in positions:
+            index = len(question[:match.start()].replace(" ", ""))
+            positions[metric] = min(positions[metric], index)
+    return tuple(sorted(metrics, key=lambda metric: positions.get(metric, len(text))))
+
+
 def _detect_metrics(question: str) -> tuple[tuple[str, ...], str | None]:
     text = question.lower().replace(" ", "")
     if "滞销" in text:
@@ -971,15 +1000,8 @@ def _detect_metrics(question: str) -> tuple[tuple[str, ...], str | None]:
     )
     registrations = bool(re.search(r"新增(?:的)?(?:注册)?用户|新注册(?:的)?用户|注册用户|新客(?:数|量)", text))
     distribution = ("会员等级" in text or "vip等级" in text) and "分布" in text
-    ordered = (
-        ("repurchase_rate", ("复购率", "复购")),
-        ("avg_order_value", ("客单价",)),
-        ("units", ("销量", "件数")),
-        ("orders", ("订单量", "订单数", "单量")),
-        ("gmv", ("销售额", "成交额", "金额")),
-    )
     metrics = tuple(
-        metric for metric, aliases in ordered
+        metric for metric, aliases in _QUESTION_METRIC_ALIASES.items()
         if metric in english_metrics or any(alias in text for alias in aliases)
     )
     if refund_count:
