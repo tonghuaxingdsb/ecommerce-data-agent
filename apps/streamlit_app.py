@@ -65,6 +65,8 @@ if result is not None:
                 area.metric(column, first_row[column])
 
         st.subheader("数据结果")
+        if chart.get("title"):
+            st.text(chart["title"])
         st.dataframe(df, width="stretch", hide_index=True)
 
         chart_type = chart.get("type")

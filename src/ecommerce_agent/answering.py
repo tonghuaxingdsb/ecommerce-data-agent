@@ -3,7 +3,16 @@ from __future__ import annotations
 from math import isfinite
 from typing import Any
 
-from ecommerce_agent.semantic import DIMENSION_RESULT_COLUMNS, METRIC_RESULT_COLUMNS, SUPPORTED_DIMENSIONS, SUPPORTED_METRICS, USER_METRICS, QuerySpec, build_query_spec
+from ecommerce_agent.semantic import (
+    DIMENSION_RESULT_COLUMNS,
+    METRIC_RESULT_COLUMNS,
+    SUPPORTED_DIMENSIONS,
+    SUPPORTED_METRICS,
+    USER_METRICS,
+    QuerySpec,
+    build_query_spec,
+    metrics_in_question_order,
+)
 from ecommerce_agent.time_intelligence import campaign_match, explicit_calendar_year, is_time_only_question, parse_time_intent
 
 
@@ -80,6 +89,9 @@ def build_chinese_analysis(
                 f"增量 {format_money(change)}，占整体净增量约 {number_or_zero(first.get('contribution_pct')):.2f}%。"
                 f"增量 Top3 为 {top_names}；建议同时关注负贡献项，区分增长来源与下滑拖累。"
             )
+    if len(spec.metrics) > 1:
+        return _build_chinese_multi_metric_summary(question, rows, spec)
+
     if "order_month" in first and not any(
         column in first for dimension, column in DIMENSION_RESULT_COLUMNS.items() if dimension != "order_month"
     ):
@@ -183,6 +195,38 @@ def build_chinese_analysis(
         )
 
     return f"已根据问题「{question}」完成查询，共返回 {len(rows)} 行结果。建议查看结果表中的头部项，并继续按时间、地区或渠道做拆分。"
+
+
+def _build_chinese_multi_metric_summary(question: str, rows: list[dict[str, Any]], spec: QuerySpec) -> str:
+    metrics = metrics_in_question_order(question, spec.metrics)
+    period = spec.time_range or "查询范围内"
+    details = []
+    if not spec.dimensions:
+        for metric in metrics:
+            value = _finite_number(rows[0].get(METRIC_RESULT_COLUMNS[metric]))
+            label = SUPPORTED_METRICS[metric]
+            details.append(f"{label}为 {format_metric_value(metric, value)}" if value is not None else f"{label}无可用数据")
+        return f"{period}{'，'.join(details)}。"
+
+    for metric in metrics:
+        column = METRIC_RESULT_COLUMNS[metric]
+        label = SUPPORTED_METRICS[metric]
+        values = ((value, row) for row in rows if (value := _finite_number(row.get(column))) is not None)
+        use_minimum = spec.sort_by == metric and spec.sort_direction == "asc"
+        extreme = min if use_minimum else max
+        best = extreme(values, key=lambda item: item[0], default=None)
+        if best is None:
+            details.append(f"{label}无可用数据。")
+            continue
+        value, row = best
+        groups = []
+        for dimension in spec.dimensions:
+            name = row.get(DIMENSION_RESULT_COLUMNS[dimension])
+            label_name = name if name is not None else "未标明"
+            groups.append(f"{SUPPORTED_DIMENSIONS[dimension]}「{label_name}」")
+        direction = "最低" if use_minimum else "最高"
+        details.append(f"{label}{direction}的是{'、'.join(groups)}，为 {format_metric_value(metric, value)}。")
+    return f"{period}返回的 {len(rows):,} 组数据中，{''.join(details)}"
 
 
 def _build_chinese_product_summary(row: dict[str, Any]) -> str:

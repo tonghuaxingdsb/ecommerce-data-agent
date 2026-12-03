@@ -9,6 +9,7 @@ from ecommerce_agent.answering import build_fallback_analysis, is_usable_analysi
 from ecommerce_agent.capabilities import match_capability
 from ecommerce_agent.charting import build_chart_spec
 from ecommerce_agent.conversation import ConversationTurn, inherited_query_spec, resolve_follow_up
+from ecommerce_agent.dimension_filters import format_dimension_scope
 from ecommerce_agent.language import detect_response_language
 from ecommerce_agent.llm import CompletionGateway, LLMResult, build_gateway
 from ecommerce_agent.rag import retrieve_rag_context
@@ -209,10 +210,20 @@ def build_agent_graph(llm: CompletionGateway | None = None, sql_runner: SQLRunne
     def finalize(state: AgentState) -> AgentState:
         plan = state.get("plan", {})
         chart = build_chart_spec(plan, state.get("columns", []), state.get("rows", []))
+        answer = build_answer(state)
+        if state.get("candidate_sql") and not (plan.get("needs_clarification") or state.get("sql_error")):
+            language = state.get("response_language", "zh")
+            scope = format_dimension_scope(plan.get("query_spec", {}).get("filters", ()), language)
+            if scope and language == "zh":
+                answer = f"统计范围为{scope}。{answer}"
+                chart["title"] = f'{chart["title"].rstrip("。")}（{scope}）'
+            elif scope:
+                answer = f"Filters applied to this analysis are {scope}. {answer}"
+                chart["title"] = f'{chart["title"].rstrip(".。")} ({scope})'
         return {
             **state,
             "chart": chart,
-            "answer": build_answer(state),
+            "answer": answer,
             "trace": [*state.get("trace", []), "finalize:done"],
         }
 
