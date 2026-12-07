@@ -6,6 +6,8 @@ from collections.abc import Iterable, Mapping
 from sqlglot import exp, parse_one
 from sqlglot.errors import SqlglotError
 
+from ecommerce_agent.language import detect_response_language
+
 
 DIMENSION_FILTER_LABELS = {
     "area": "地区",
@@ -29,6 +31,23 @@ _FILTER_LABELS_EN = {
     "category": "Category",
     "vip_level": "Membership tier",
     "brand": "Brand",
+}
+
+ENGLISH_DIMENSION_VALUES = {
+    "channel": {
+        "搜索": "Search", "推荐": "Recommendations", "直播": "Livestream", "广告": "Advertising",
+        "自然流量": "Organic traffic", "社群": "Community",
+    },
+    "area": {
+        "华东": "East China", "华南": "South China", "华北": "North China", "西南": "Southwest China",
+        "华中": "Central China", "西北": "Northwest China", "东北": "Northeast China",
+    },
+    "category": {
+        "美妆个护": "Beauty and personal care", "家居日用": "Home essentials", "数码配件": "Electronics accessories",
+        "食品饮料": "Food and beverages", "服饰鞋包": "Clothing, shoes and bags", "母婴玩具": "Baby products and toys",
+        "运动户外": "Sports and outdoors", "图书文创": "Books and creative goods",
+    },
+    "vip_level": {"普通": "Standard", "银卡": "Silver", "金卡": "Gold", "黑金": "Black Gold"},
 }
 
 _FILTER_VALUE_LABELS_ZH = {
@@ -73,9 +92,102 @@ _VALUES = {
 _LABEL_REQUIRED = {"channel": {"搜索", "推荐", "广告"}, "vip_level": {"普通"}}
 _QUOTED_VALUE = r'''[“「\x22](?P<value>[^”」\x22\r\n]+)[”」\x22]'''
 
+_ENGLISH_VALUES = {
+    field: {label.lower(): value for value, label in values.items()}
+    for field, values in ENGLISH_DIMENSION_VALUES.items()
+}
+_ENGLISH_VALUES["channel"].update({
+    "live": "直播", "live stream": "直播", "recommendation": "推荐", "ads": "广告", "organic": "自然流量",
+})
+_ENGLISH_VALUES["category"].update({"beauty": "美妆个护", "personal care": "美妆个护"})
+_ENGLISH_VALUES["vip_level"]["black-gold"] = "黑金"
+
+_ENGLISH_FIELD_LABELS = {
+    "area": r"regions?|areas?",
+    "channel": r"(?:traffic\s+)?channels?",
+    "category": r"(?:product\s+)?categor(?:y|ies)",
+    "vip_level": r"(?:vip\s+)?members?|(?:membership|vip)\s+(?:tiers?|levels?)",
+    "brand": r"brands?",
+}
+_ENGLISH_FIELD = "|".join(_ENGLISH_FIELD_LABELS.values())
+_ENGLISH_TIME_REFERENCE = (
+    r"(?:last|past|this|next|current|previous)\s+(?:\w+\s+)?(?:days?|weeks?|months?|quarters?|years?)"
+    r"|today|yesterday|tomorrow|q[1-4]|january|february|march|april|may|june|july|august"
+    r"|september|october|november|december|\d{4}"
+)
+_ENGLISH_SCOPE = re.compile(
+    rf"\b(?:(?:for|in|among)\s+(?:the\s+)?|(?P<label>{_ENGLISH_FIELD})\s*(?:[:=]|\bis\b)\s*)"
+    rf"(?P<scope>.+?)(?=\s+(?:{_ENGLISH_TIME_REFERENCE}|for|in|among|by|during|compared|versus|vs|"
+    r"year[-\s]over[-\s]year|month[-\s]over[-\s]month)\b|[!?;\n]|$)",
+    re.IGNORECASE,
+)
+_ENGLISH_TIME_SCOPE = re.compile(rf"(?:{_ENGLISH_TIME_REFERENCE})\b", re.IGNORECASE)
+_ENGLISH_METRIC_SCOPE = (
+    r"sales|revenue|gmv|gross merchandise value|aov|(?:average|avg)\s+order value"
+    r"|(?:refunded\s+)?orders?|units?(?:\s+sold)?|repurchase rates?"
+)
+_ENGLISH_LEADING_VALUE = re.compile(
+    rf"^(?:the\s+)?(?P<scope>[\w'-]+(?:\s+[\w'-]+){{0,3}}?\s+(?:{_ENGLISH_FIELD}))\b"
+    rf"(?=(?:['’]s?)?\s+(?:{_ENGLISH_METRIC_SCOPE})\b)",
+    re.IGNORECASE,
+)
+
 
 def dimension_filter_value(field: str, value: str) -> str:
-    return _VALUES[field].get(value) or value
+    return _VALUES[field].get(value) or _ENGLISH_VALUES.get(field, {}).get(_normalize_english_value(value)) or value
+
+
+def _normalize_english_value(value: str) -> str:
+    return " ".join(value.strip(" .,\"'“”‘’").lower().split())
+
+
+def _english_filter_label(label: str) -> str | None:
+    return next((field for field, pattern in _ENGLISH_FIELD_LABELS.items() if re.fullmatch(pattern, label)), None)
+
+
+def _resolve_english_filter(scope: str, field: str | None = None) -> tuple[str, str] | None:
+    for candidate, values in _ENGLISH_VALUES.items():
+        if field and candidate != field:
+            continue
+        labels = _ENGLISH_FIELD_LABELS[candidate]
+        suffix = re.sub(rf"\s+(?:{labels})$", "", scope)
+        prefix = re.sub(rf"^(?:{labels})\s+", "", scope)
+        value = values.get(scope) or values.get(suffix) or values.get(prefix)
+        if value:
+            return candidate, value
+    return None
+
+
+def _extract_english_filters(question: str) -> tuple[dict[str, set[str]], list[tuple[int, int]], bool]:
+    values: dict[str, set[str]] = {}
+    spans = []
+    unknown = False
+    for match in _ENGLISH_SCOPE.finditer(question):
+        scope = _normalize_english_value(match["scope"])
+        field = _english_filter_label(match["label"].lower()) if match["label"] else None
+        if not field and (
+            _ENGLISH_TIME_SCOPE.match(scope)
+            or scope in {"ascending order", "descending order", "detail", "total", "cny", "rmb"}
+            or re.fullmatch(rf"all(?:\s+(?:{_ENGLISH_FIELD}))?", scope)
+            or re.fullmatch(_ENGLISH_METRIC_SCOPE, scope)
+        ):
+            continue
+        if resolved := _resolve_english_filter(scope, field):
+            field, value = resolved
+            values.setdefault(field, set()).add(value)
+            spans.append(match.span())
+        else:
+            unknown = True
+    if (leading := _ENGLISH_LEADING_VALUE.match(question)) and not re.search(
+        r"\b(?:by|of|for|in|among)\b", leading["scope"], re.IGNORECASE
+    ):
+        if resolved := _resolve_english_filter(_normalize_english_value(leading["scope"])):
+            field, value = resolved
+            values.setdefault(field, set()).add(value)
+            spans.append(leading.span())
+        else:
+            unknown = True
+    return values, spans, unknown
 
 
 def format_dimension_scope(filters: Iterable[Mapping[str, str]], language: str) -> str:
@@ -90,14 +202,20 @@ def format_dimension_scope(filters: Iterable[Mapping[str, str]], language: str) 
             for field, template in _FILTER_VALUE_LABELS_ZH.items()
             if field in values
         )
-    return ", ".join(f"{label} = {values[field]}" for field, label in _FILTER_LABELS_EN.items() if field in values)
+    return ", ".join(
+        f"{label} = {ENGLISH_DIMENSION_VALUES.get(field, {}).get(values[field], values[field])}"
+        for field, label in _FILTER_LABELS_EN.items()
+        if field in values
+    )
 
 
 def extract_dimension_filters(question: str) -> tuple[dict[str, str], str, tuple[str, ...]]:
     """Return equality scopes, question with value phrases masked, and ambiguous fields."""
     filters: dict[str, str] = {}
-    ambiguous: list[str] = []
-    spans: list[tuple[int, int]] = []
+    english_values, spans, unknown = (
+        _extract_english_filters(question) if detect_response_language(question) == "en" else ({}, [], False)
+    )
+    ambiguous = ["scope"] if unknown else []
     for field, candidates in _VALUES.items():
         labels = _LABELS[field]
         values = "|".join(map(re.escape, sorted(candidates, key=len, reverse=True)))
@@ -123,6 +241,7 @@ def extract_dimension_filters(question: str) -> tuple[dict[str, str], str, tuple
                     continue
                 matches.append(match)
         resolved = dict.fromkeys(dimension_filter_value(field, match["value"].strip()) for match in matches)
+        resolved.update(dict.fromkeys(english_values.get(field, ())))
         if len(resolved) > 1:
             ambiguous.append(field)
         elif resolved and (value := next(iter(resolved))):

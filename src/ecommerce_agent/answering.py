@@ -3,6 +3,7 @@ from __future__ import annotations
 from math import isfinite
 from typing import Any
 
+from ecommerce_agent.dimension_filters import ENGLISH_DIMENSION_VALUES
 from ecommerce_agent.semantic import (
     DIMENSION_RESULT_COLUMNS,
     METRIC_RESULT_COLUMNS,
@@ -13,7 +14,13 @@ from ecommerce_agent.semantic import (
     build_query_spec,
     metrics_in_question_order,
 )
-from ecommerce_agent.time_intelligence import campaign_match, explicit_calendar_year, is_time_only_question, parse_time_intent
+from ecommerce_agent.time_intelligence import (
+    SALES_COMPARISON_METRICS,
+    campaign_match,
+    explicit_calendar_year,
+    is_time_only_question,
+    parse_time_intent,
+)
 
 
 def build_fallback_analysis(
@@ -89,6 +96,8 @@ def build_chinese_analysis(
                 f"增量 {format_money(change)}，占整体净增量约 {number_or_zero(first.get('contribution_pct')):.2f}%。"
                 f"增量 Top3 为 {top_names}；建议同时关注负贡献项，区分增长来源与下滑拖累。"
             )
+    if intent == "sales_overview" and not spec.dimensions and has_sales_comparison_results(first):
+        return _build_chinese_sales_overview(question, first, spec)
     if len(spec.metrics) > 1:
         return _build_chinese_multi_metric_summary(question, rows, spec)
 
@@ -138,9 +147,6 @@ def build_chinese_analysis(
             f"{format_int(first.get('repeat_users'))} 人，复购率为 {number_or_zero(first.get('repurchase_rate_pct')):.2f}%。"
             "建议继续按商品、会员等级、渠道或地区拆分。"
         )
-
-    if intent == "sales_overview" and "current_gmv" in first:
-        return _build_chinese_sales_overview(question, first, spec)
 
     primary_metric = spec.metrics[0] if spec.metrics else None
     primary_dimension = spec.dimensions[0] if spec.dimensions else None
@@ -247,32 +253,56 @@ def _build_chinese_product_summary(row: dict[str, Any]) -> str:
     return "，".join([description, *details]) + "。"
 
 
+def has_sales_comparison_results(row: dict[str, Any]) -> bool:
+    return (
+        ("current_gmv" in row and "previous_gmv" in row)
+        or any(f"{metric}_change_pct" in row for metric in SALES_COMPARISON_METRICS)
+    )
+
+
+def _sales_comparison_numbers(row: dict[str, Any], metric: str) -> tuple[float | None, float | None, float | None]:
+    change_pct = row.get(f"{metric}_change_pct")
+    if metric == "gmv" and "gmv_change_pct" not in row:
+        change_pct = row.get("change_pct", row.get("gmv_mom_pct"))
+    return (
+        _finite_number(row.get(f"current_{metric}")),
+        _finite_number(row.get(f"previous_{metric}")),
+        _finite_number(change_pct),
+    )
+
+
 def _build_chinese_sales_overview(question: str, row: dict[str, Any], spec: QuerySpec) -> str:
     time_intent = parse_time_intent(spec.time_range or question)
     comparison = spec.comparison or parse_time_intent(question).comparison
-    current_gmv = _finite_number(row.get("current_gmv"))
-    previous_gmv = _finite_number(row.get("previous_gmv"))
-    change_pct = _finite_number(row.get("change_pct", row.get("gmv_mom_pct")))
     comparison_label, comparison_period = (
         ("同比", "去年同期") if comparison == "yoy" else ("环比", "前一周期")
     )
-    if current_gmv is None:
-        current_summary = f"{time_intent.label}没有可用的销售额数据。"
-    else:
-        current_summary = f"{time_intent.label}销售额为 {format_money(current_gmv)}。"
-    if previous_gmv is None:
-        comparison_summary = f"缺少{comparison_period}的销售额数据，无法计算{comparison_label}。"
-    else:
-        comparison_summary = f"{comparison_period}销售额为 {format_money(previous_gmv)}。"
-        if previous_gmv == 0:
-            comparison_summary += f"比较基数为零，无法计算{comparison_label}。"
-        elif current_gmv is None or change_pct is None:
-            comparison_summary += f"现有数据无法计算{comparison_label}。"
-        elif change_pct == 0:
-            comparison_summary += f"销售额{comparison_label}持平。"
+    metrics = metrics_in_question_order(question, spec.metrics) or ("gmv",)
+    summaries = []
+    for metric in metrics:
+        label = "销售额" if metric == "gmv" else SUPPORTED_METRICS[metric]
+        unit = {"orders": " 单", "units": " 件"}.get(metric, "")
+        current, previous, change_pct = _sales_comparison_numbers(row, metric)
+        if current is None:
+            current_summary = f"{time_intent.label}没有可用的{label}数据。"
         else:
-            direction = "增长" if change_pct > 0 else "下降"
-            comparison_summary += f"销售额{comparison_label}{direction} {abs(change_pct):.2f}%。"
+            current_summary = f"{time_intent.label}{label}为 {format_metric_value(metric, current)}{unit}。"
+        if previous is None:
+            comparison_summary = f"缺少{comparison_period}的{label}数据，无法计算{comparison_label}。"
+        else:
+            comparison_summary = f"{comparison_period}{label}为 {format_metric_value(metric, previous)}{unit}。"
+            if previous == 0:
+                comparison_summary += f"比较基数为零，无法计算{comparison_label}。"
+            elif current is None or change_pct is None:
+                comparison_summary += f"现有数据无法计算{comparison_label}。"
+            elif change_pct == 0:
+                comparison_summary += f"{label}{comparison_label}持平。"
+            else:
+                direction = "增长" if change_pct > 0 else "下降"
+                comparison_summary += f"{label}{comparison_label}{direction} {abs(change_pct):.2f}%。"
+        summaries.append(current_summary + comparison_summary)
+    if metrics != ("gmv",):
+        return "".join(summaries)
 
     metrics = []
     for column, label, unit in (("current_orders", "订单量", "单"), ("current_units", "销量", "件")):
@@ -283,7 +313,7 @@ def _build_chinese_sales_overview(question: str, row: dict[str, Any], spec: Quer
     if aov is not None:
         metrics.append(f"客单价约 {format_money(aov)}")
     metrics_summary = f"本期{'，'.join(metrics)}。" if metrics else ""
-    return current_summary + comparison_summary + metrics_summary
+    return "".join(summaries) + metrics_summary
 
 
 def _finite_number(value: Any) -> float | None:
@@ -316,20 +346,10 @@ _ENGLISH_METRICS = {
 }
 
 _ENGLISH_GROUPS = {
-    "channel": ("channel", {
-        "搜索": "Search", "推荐": "Recommendations", "直播": "Livestream", "广告": "Advertising",
-        "自然流量": "Organic traffic", "社群": "Community",
-    }),
-    "area": ("region", {
-        "华东": "East China", "华南": "South China", "华北": "North China", "西南": "Southwest China",
-        "华中": "Central China", "西北": "Northwest China", "东北": "Northeast China",
-    }),
-    "category": ("category", {
-        "美妆个护": "Beauty and personal care", "家居日用": "Home essentials", "数码配件": "Electronics accessories",
-        "食品饮料": "Food and beverages", "服饰鞋包": "Clothing, shoes and bags", "母婴玩具": "Baby products and toys",
-        "运动户外": "Sports and outdoors", "图书文创": "Books and creative goods",
-    }),
-    "vip_level": ("membership tier", {"普通": "Standard", "银卡": "Silver", "金卡": "Gold", "黑金": "Black Gold"}),
+    "channel": ("channel", ENGLISH_DIMENSION_VALUES["channel"]),
+    "area": ("region", ENGLISH_DIMENSION_VALUES["area"]),
+    "category": ("category", ENGLISH_DIMENSION_VALUES["category"]),
+    "vip_level": ("membership tier", ENGLISH_DIMENSION_VALUES["vip_level"]),
     "product_name": ("product", {}),
     "order_date": ("date", {}),
     "order_month": ("month", {}),
@@ -345,6 +365,10 @@ def build_english_analysis(
             return f"The available data has no records matching the query for {year}."
         return "The query returned no rows. Try widening the time range or relaxing the filters."
     first = rows[0]
+    if intent == "sales_overview" and not (query_spec or {}).get("dimensions") and has_sales_comparison_results(first):
+        spec = build_query_spec(question, query_spec, inherited=query_spec if is_time_only_question(question) else None)
+        return _build_english_sales_comparison(question, first, spec)
+
     group_columns = [column for column in _ENGLISH_GROUPS if column in first]
     trend = group_columns in (["order_date"], ["order_month"])
     primary_metric = next((column for column in _ENGLISH_METRICS if _finite_number(first.get(column)) is not None), None)
@@ -381,6 +405,36 @@ def build_english_analysis(
     if trend:
         return f"{summary} This period had the highest {_ENGLISH_METRICS[primary_metric][0]} among the {len(rows):,} periods returned."
     return f"{summary} The results table includes {len(rows):,} groups."
+
+
+def _build_english_sales_comparison(question: str, row: dict[str, Any], spec: QuerySpec) -> str:
+    year_over_year = spec.comparison == "yoy"
+    comparison_period = "the same period last year" if year_over_year else "the previous period"
+    comparison_label = "year over year" if year_over_year else "from the previous period"
+    summaries = []
+    for metric in metrics_in_question_order(question, spec.metrics) or ("gmv",):
+        label, kind = _ENGLISH_METRICS[metric]
+        current, previous, change_pct = _sales_comparison_numbers(row, metric)
+        if current is None:
+            summaries.append(f"{label} was unavailable for the current period.")
+        else:
+            current_value = f"CNY {current:,.2f}" if kind == "currency" else f"{current:,.0f}"
+            summaries.append(f"{label} was {current_value} for the current period.")
+        if previous is None:
+            summaries.append(f"{label} was unavailable for {comparison_period}.")
+        else:
+            previous_value = f"CNY {previous:,.2f}" if kind == "currency" else f"{previous:,.0f}"
+            summaries.append(f"{label} was {previous_value} for {comparison_period}.")
+        if previous == 0:
+            summaries.append(f"A zero baseline prevents calculating the percentage change in {label}.")
+        elif current is None or previous is None or change_pct is None:
+            summaries.append(f"The percentage change in {label} is unavailable.")
+        elif change_pct == 0:
+            summaries.append(f"{label} was unchanged {comparison_label}.")
+        else:
+            direction = "increased" if change_pct > 0 else "decreased"
+            summaries.append(f"{label} {direction} by {abs(change_pct):.2f}% {comparison_label}.")
+    return " ".join(summaries)
 
 
 def format_money(value: Any) -> str:

@@ -16,7 +16,9 @@ from ecommerce_agent.dimension_filters import (
 )
 from ecommerce_agent.language import detect_response_language
 from ecommerce_agent.time_intelligence import (
+    SALES_COMPARISON_METRICS,
     build_period_predicates,
+    build_sales_overview_sql,
     campaign_match,
     is_time_only_question,
     needs_time_clarification,
@@ -331,6 +333,7 @@ def build_query_spec(
     )
     comparison = (
         _detect_comparison(question)
+        or (time_intent.comparison if not dimensions else None)
         or _normalize_comparison(payload.get("comparison"))
         or _normalize_comparison(inherited.get("comparison"))
     )
@@ -374,23 +377,22 @@ def build_query_spec(
             if not english
             else "Please specify a supported time range, such as last month or the last 7 days."
         )
-    elif any(group not in _ENGLISH_GROUPS for group in _english_group_labels(question)):
+    elif any(group not in _ENGLISH_GROUPS for group in _english_group_labels(grouping_question)):
         clarification = (
             "请明确要分组的维度，例如渠道、类目或地区。"
             if not english
             else "Please choose a supported breakdown, such as channel, category, or region."
         )
     elif ambiguous_filters:
-        labels = "、".join(DIMENSION_FILTER_LABELS[field] for field in ambiguous_filters)
-        clarification = f"请为每个筛选维度提供一个值：{labels}。"
+        if english:
+            clarification = "Please specify one supported value per filter, such as Search, East China, or Black Gold."
+        else:
+            labels = "、".join(DIMENSION_FILTER_LABELS[field] for field in ambiguous_filters)
+            clarification = f"请为每个筛选维度提供一个值：{labels}。"
     elif not campaign_match(time_range or "") and any(word in question for word in ("大促", "活动日")):
         clarification = "请指定要分析的活动，例如双十一或618。"
     elif campaign_match(time_range or "") and comparison == "mom":
         clarification = "请指定活动的对比日期，或询问与去年同一活动的同比。"
-    elif campaign_match(time_range or "") and comparison == "yoy" and (
-        metrics != ("gmv",) or (dimensions and analysis_type != "contribution")
-    ):
-        clarification = "当前支持活动销售额同比，请明确要对比的销售额口径。"
     elif "refunded_orders" in metrics and len(metrics) > 1:
         clarification = (
             "Please query refunded orders and paid-order metrics separately."
@@ -408,6 +410,8 @@ def build_query_spec(
                     "I can calculate each group's share of total revenue for one period. "
                     "Try asking for revenue share by channel."
                 )
+    elif comparison and metrics and not _supports_sales_comparison(metrics, dimensions, analysis_type):
+        clarification = _comparison_clarification(english)
     elif USER_METRICS.intersection(metrics) and (
         set(metrics) - USER_METRICS
         or set(dimensions) - {"vip_level", "area", "order_date", "order_month"}
@@ -449,13 +453,49 @@ def compile_query_spec(spec: QuerySpec, question: str) -> CompiledQuery:
         return CompiledQuery(sql="", summary="没有解析到可执行指标。")
     if spec.capability == "inventory_forecast":
         return _compile_inventory_forecast_query(spec)
-    if spec.analysis_type == "contribution" and spec.comparison and "gmv" in spec.metrics and spec.dimensions:
-        return _compile_gmv_contribution_query(spec, question)
+    if spec.comparison:
+        if not _supports_sales_comparison(spec.metrics, spec.dimensions, spec.analysis_type):
+            return CompiledQuery(sql="", summary=_comparison_clarification(detect_response_language(question) == "en"))
+        if spec.analysis_type == "contribution":
+            return _compile_gmv_contribution_query(spec, question)
+        return _compile_sales_comparison(spec, question)
     if USER_METRICS.intersection(spec.metrics):
         return _compile_user_query(spec)
     if "repurchase_rate" in spec.metrics:
         return _compile_repurchase_query(spec)
     return _compile_additive_query(spec)
+
+
+def _supports_sales_comparison(metrics: tuple[str, ...], dimensions: tuple[str, ...], analysis_type: str) -> bool:
+    if dimensions:
+        return analysis_type == "contribution" and metrics == ("gmv",)
+    return analysis_type == "aggregate" and SALES_COMPARISON_METRICS.issuperset(metrics)
+
+
+def _comparison_clarification(english: bool) -> str:
+    if english:
+        return (
+            "Please compare overall GMV, order count, units sold, or average order value. "
+            "Grouped comparisons are supported for contributions to GMV change."
+        )
+    return "请比较整体销售额、订单量、销量或客单价。分组比较目前支持分析各组对销售额变动的贡献。"
+
+
+def _compile_sales_comparison(spec: QuerySpec, question: str) -> CompiledQuery:
+    period = parse_time_intent(spec.time_range or question)
+    time_intent = replace(period, comparison=spec.comparison)
+    dimension_filters = {item.field: item.value for item in spec.filters if item.operator == "="}
+    metrics = metrics_in_question_order(question, spec.metrics)
+    sql, _ = build_sales_overview_sql(question, time_intent=time_intent, dimension_filters=dimension_filters, metrics=metrics)
+    if detect_response_language(question) == "en":
+        comparison_label = "Year-over-year" if spec.comparison == "yoy" else "Period-over-period"
+        summary = f"{comparison_label} comparison for paid orders"
+    else:
+        comparison_label = "去年同期" if spec.comparison == "yoy" else "前一周期"
+        metric_labels = {"gmv": "销售额", **{metric: SUPPORTED_METRICS[metric] for metric in metrics if metric != "gmv"}}
+        labels = "、".join(metric_labels[metric] for metric in metrics)
+        summary = f"{time_intent.label}与{comparison_label}的{labels}对比（已支付订单）"
+    return CompiledQuery(sql=sql, summary=summary)
 
 
 def validate_sql_semantics(spec: QuerySpec, sql: str) -> SemanticValidation:
@@ -740,7 +780,7 @@ WHERE {' AND '.join(where_parts)}{group_by}{coverage}{order_by}{limit}
     metric_scope = f"{period_label}的"
     if status == "paid":
         if any(item.field in DIMENSION_FILTER_COLUMNS for item in spec.filters):
-            metric_scope = f"{period_label}内已支付订单的"
+            metric_scope = f"{period_label}（已支付订单）的"
         else:
             metric_scope += " paid "
     chart_x = DIMENSION_RESULT_COLUMNS.get(spec.dimensions[0]) if spec.dimensions else None
@@ -1128,9 +1168,13 @@ def _normalize_analysis_type(value: Any) -> str | None:
 
 def _detect_comparison(question: str) -> str | None:
     text = question.lower().replace(" ", "")
-    if "同比" in text or "去年同期" in text:
+    if "同比" in text or "去年同期" in text or re.search(
+        r"\b(?:yoy|year[- ]over[- ]year)\b", question, re.IGNORECASE | re.ASCII
+    ):
         return "yoy"
-    if any(token in text for token in ("环比", "前一周期", "上一周期", "上期")):
+    if any(token in text for token in ("环比", "前一周期", "上一周期", "上期")) or re.search(
+        r"\b(?:mom|month[- ]over[- ]month|period[- ]over[- ]period)\b", question, re.IGNORECASE | re.ASCII
+    ):
         return "mom"
     return None
 

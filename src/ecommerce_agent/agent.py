@@ -5,7 +5,7 @@ from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from ecommerce_agent.answering import build_fallback_analysis, is_usable_analysis
+from ecommerce_agent.answering import build_fallback_analysis, has_sales_comparison_results, is_usable_analysis
 from ecommerce_agent.capabilities import match_capability
 from ecommerce_agent.charting import build_chart_spec
 from ecommerce_agent.conversation import ConversationTurn, inherited_query_spec, resolve_follow_up
@@ -246,7 +246,12 @@ def build_agent_graph(llm: CompletionGateway | None = None, sql_runner: SQLRunne
         query_spec = state.get("query_spec") or {}
         time_range = query_spec.get("time_range") or ""
         deterministic_summary = None
-        if language == "zh" and state["intent"] == "sales_overview" and rows and "current_gmv" in rows[0]:
+        if (
+            state["intent"] == "sales_overview"
+            and not query_spec.get("dimensions")
+            and rows
+            and has_sales_comparison_results(rows[0])
+        ):
             deterministic_summary = "sales_comparison"
         elif language == "zh" and not rows and campaign_match(time_range):
             deterministic_summary = "empty_campaign"
