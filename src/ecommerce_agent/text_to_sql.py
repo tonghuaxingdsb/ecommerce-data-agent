@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from ecommerce_agent.conversation import is_ambiguous_metric_question
@@ -10,7 +10,6 @@ from ecommerce_agent.dimension_filters import DIMENSION_FILTER_COLUMNS
 from ecommerce_agent.language import detect_response_language
 from ecommerce_agent.semantic import USER_METRICS, QuerySpec, build_query_spec, compile_query_spec
 from ecommerce_agent.time_intelligence import (
-    build_sales_overview_sql,
     campaign_match,
     explicit_calendar_year,
     is_time_only_question,
@@ -92,12 +91,11 @@ def parse_sql_plan(
 
     raw_spec = payload.get("query_spec") if isinstance(payload.get("query_spec"), dict) else {}
     spec = build_query_spec(question, raw_spec, inherited=inherited_query_spec)
-    if overview_plan := _plan_sales_comparison(spec, question):
-        return overview_plan
     candidate_sql = str(payload.get("candidate_sql") or "")
     time_intent = parse_time_intent(spec.time_range or "")
     force_compiled = (
         spec.analysis_type in {"contribution", "share"}
+        or spec.comparison is not None
         or spec.capability != "semantic_sql"
         or spec.dimensions == ("order_date",)
         or "order_month" in spec.dimensions
@@ -171,7 +169,7 @@ def fallback_sql_plan(
             summary="用户尚未指定要比较的业务指标。",
         )
 
-    if spec.analysis_type != "share" and "滞销" in question:
+    if not spec.needs_clarification and not spec.comparison and spec.analysis_type != "share" and "滞销" in question:
         sql = """
 SELECT p.product_name, p.category, p.stock, COALESCE(SUM(o.quantity), 0) AS units, COALESCE(SUM(o.amount), 0) AS gmv
 FROM dim_product p
@@ -203,9 +201,6 @@ LIMIT 10
             query_spec=spec.to_dict(),
         )
 
-    if overview_plan := _plan_sales_comparison(spec, question):
-        return overview_plan
-
     compiled = compile_query_spec(spec, question)
     return SQLPlan(
         intent=_intent_from_spec(spec, intent),
@@ -216,28 +211,6 @@ LIMIT 10
         chart_x=compiled.chart_x,
         chart_y=compiled.chart_y,
         query_spec=spec.to_dict(),
-    )
-
-
-def _plan_sales_comparison(spec: QuerySpec, question: str) -> SQLPlan | None:
-    if spec.needs_clarification or spec.capability != "semantic_sql" or spec.dimensions or spec.metrics != ("gmv",):
-        return None
-    question_time = parse_time_intent(question)
-    comparison = question_time.comparison or spec.comparison
-    if comparison is None:
-        return None
-    period = parse_time_intent(spec.time_range) if spec.time_range else question_time
-    time_intent = replace(period, comparison=comparison)
-    dimension_filters = {item.field: item.value for item in spec.filters if item.operator == "="}
-    sql, _ = build_sales_overview_sql(question, time_intent=time_intent, dimension_filters=dimension_filters)
-    comparison_label = "去年同期" if comparison == "yoy" else "前一周期"
-    return SQLPlan(
-        intent="sales_overview",
-        analysis_plan=default_steps(),
-        candidate_sql=sql,
-        summary=f"对比{time_intent.label}与{comparison_label}的已支付订单销售额、订单量、销量和客单价。",
-        chart_type="table",
-        query_spec=replace(spec, comparison=comparison).to_dict(),
     )
 
 

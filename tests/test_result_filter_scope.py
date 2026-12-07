@@ -51,6 +51,21 @@ def test_filter_scope_distinguishes_queries_with_the_same_result():
     assert overall["chart"]["title"] != filtered["chart"]["title"]
 
 
+@pytest.mark.parametrize(
+    ("question", "period"),
+    [
+        ("去年双十一华东地区销售额", "去年双十一"),
+        ("2026年618华东地区销售额", "2026年618"),
+        ("今天华东地区销售额", "今天"),
+        ("上个月华东地区销售额", "上个月"),
+    ],
+)
+def test_filtered_chart_title_separates_period_from_order_status(question, period):
+    graph = build_agent_graph(RuleBasedGateway(), sql_runner=stub_results)
+    result = graph.invoke({"question": question})
+    assert result["chart"]["title"] == f"按整体统计{period}（已支付订单）的销售额/GMV（华东地区）"
+
+
 def test_follow_up_describes_effective_inherited_and_replaced_filters():
     graph = build_agent_graph(RuleBasedGateway(), sql_runner=stub_results)
     initial = graph.invoke({"question": "华东地区直播渠道的销售额"})

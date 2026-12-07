@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from ecommerce_agent.dimension_filters import DIMENSION_FILTER_COLUMNS, DIMENSION_FILTER_JOINS, dimension_filter_sql
 
 
+SALES_COMPARISON_METRICS = frozenset({"gmv", "orders", "units", "avg_order_value"})
+
+
 @dataclass(frozen=True)
 class TimeIntent:
     window_days: int = 30
@@ -261,6 +264,7 @@ def build_sales_overview_sql(
     area_filter: str | None = None,
     time_intent: TimeIntent | None = None,
     dimension_filters: dict[str, str] | None = None,
+    metrics: tuple[str, ...] = ("gmv",),
 ) -> tuple[str, TimeIntent]:
     intent = time_intent or parse_time_intent(question)
     current_predicate, comparison_predicate = build_period_predicates(intent)
@@ -271,7 +275,7 @@ def build_sales_overview_sql(
     filter_where = "".join(
         f" AND {dimension_filter_sql(field, value)}" for field, value in filters.items() if field in DIMENSION_FILTER_COLUMNS
     )
-    sql = f"""
+    period_totals = f"""
 WITH bounds AS (
   SELECT max(order_date) AS end_date FROM fact_orders
 ), periods AS (
@@ -285,7 +289,10 @@ WITH bounds AS (
   FROM fact_orders o CROSS JOIN bounds
   {filter_joins}
   WHERE o.status = 'paid'{filter_where}
-), changes AS (
+)
+""".strip()
+    if metrics == ("gmv",):
+        return f"""{period_totals}, changes AS (
   SELECT *, ROUND((current_gmv - previous_gmv) / NULLIF(previous_gmv, 0) * 100, 2) AS change_pct
   FROM periods
 )
@@ -293,5 +300,35 @@ SELECT current_gmv, current_orders, current_units, previous_gmv, previous_orders
        change_pct, change_pct AS gmv_mom_pct,
        ROUND(current_gmv / NULLIF(current_orders, 0), 2) AS current_avg_order_value
 FROM changes
+""".strip(), intent
+
+    # A covered period can have zero matching paid orders. An uncovered period has no baseline.
+    coverage = f"""
+coverage AS (
+  SELECT EXISTS (SELECT 1 FROM fact_orders o WHERE {current_predicate}) AS current_available,
+         EXISTS (SELECT 1 FROM fact_orders o WHERE {comparison_predicate}) AS previous_available
+  FROM bounds
+)
 """.strip()
-    return sql, intent
+    measures = []
+    result = []
+    for metric in metrics:
+        current, previous = f"current_{metric}", f"previous_{metric}"
+        for period, column in (("current", current), ("previous", previous)):
+            expressions = {
+                "gmv": f"COALESCE({period}_gmv, 0)",
+                "orders": f"{period}_orders",
+                "units": f"COALESCE({period}_units, 0)",
+                "avg_order_value": f"{period}_gmv / NULLIF({period}_orders, 0)",
+            }
+            measures.append(f"CASE WHEN {period}_available THEN {expressions[metric]} END AS {column}")
+            result.append(f"ROUND({column}, 2) AS {column}" if metric == "avg_order_value" else column)
+        result.append(f"ROUND(100.0 * ({current} - {previous}) / NULLIF({previous}, 0), 2) AS {metric}_change_pct")
+
+    return f"""{period_totals}, {coverage}, measures AS (
+  SELECT {', '.join(measures)}
+  FROM periods CROSS JOIN coverage
+)
+SELECT {', '.join(result)}
+FROM measures
+""".strip(), intent
