@@ -9,6 +9,8 @@ from ecommerce_agent.dimension_filters import (
     DIMENSION_FILTER_COLUMNS,
     DIMENSION_FILTER_JOINS,
     DIMENSION_FILTER_LABELS,
+    ENGLISH_GROUPS,
+    ENGLISH_TOP_GROUP,
     dimension_filter_equalities,
     dimension_filter_sql,
     dimension_filter_value,
@@ -21,8 +23,8 @@ from ecommerce_agent.time_intelligence import (
     build_sales_overview_sql,
     campaign_match,
     is_time_only_question,
-    needs_time_clarification,
     parse_time_intent,
+    time_scope_issue,
 )
 
 
@@ -121,24 +123,6 @@ _DIMENSION_ALIASES = {
 }
 
 _AREA_NAMES = ("华东", "华南", "华北", "西南", "华中", "西北", "东北")
-_ENGLISH_GROUPS = {
-    "channel": "channel",
-    "channels": "channel",
-    "category": "category",
-    "categories": "category",
-    "region": "area",
-    "regions": "area",
-    "product": "product",
-    "products": "product",
-    "sku": "product",
-    "skus": "product",
-    "membership level": "vip_level",
-    "membership levels": "vip_level",
-    "vip level": "vip_level",
-    "vip levels": "vip_level",
-    "day": "order_date",
-    "month": "order_month",
-}
 _ENGLISH_GROUP_WORDS = r"[a-z]+(?:\s+levels?)?"
 _ENGLISH_GROUP_SEPARATOR = r"\s*,\s*(?:and\s+)?|\s+and\s+"
 _ENGLISH_GROUP_LIST = rf"{_ENGLISH_GROUP_WORDS}(?:(?:{_ENGLISH_GROUP_SEPARATOR}){_ENGLISH_GROUP_WORDS})*"
@@ -150,10 +134,6 @@ _ENGLISH_SHARE_AFTER_METRIC = re.compile(
     re.IGNORECASE,
 )
 _ENGLISH_SHARE_GROUP = re.compile(rf"\b({_ENGLISH_GROUP_LIST})\s+{_ENGLISH_SHARE_NOUN}\s+of\b", re.IGNORECASE)
-_ENGLISH_TOP_GROUP = re.compile(
-    rf"\btop(?:\s*\d+)?\s+({'|'.join(group.replace(' ', r'\s+') for group in _ENGLISH_GROUPS)})\b",
-    re.IGNORECASE | re.ASCII,
-)
 _ENGLISH_RANK_BY = re.compile(r"\s+by\s+", re.IGNORECASE)
 USER_METRICS = {"registered_users", "users"}
 _SELL_THROUGH_RANKING = ("卖得最差", "卖得最少", "卖得最好", "卖得最多")
@@ -271,8 +251,7 @@ def build_query_spec(
             capability=capability.capability,
             needs_clarification=True,
             clarifying_question=(
-                f"{capability.reason}。请改问‘按趋势估算下个月各商品应补多少库存’，"
-                "或先补充对应预测目标的数据与预测工具。"
+                f"{capability.reason}。如需库存规划，可以问「下个月各商品补货量」。"
                 if capability.capability == "unsupported_forecast" and not english else capability.reason
             ),
         )
@@ -280,14 +259,14 @@ def build_query_spec(
     supplied_dimensions = _normalize_many(payload.get("dimensions"), _DIMENSION_ALIASES)
     inherited_metrics = _normalize_many(inherited.get("metrics"), _METRIC_ALIASES)
     inherited_dimensions = _normalize_many(inherited.get("dimensions"), _DIMENSION_ALIASES)
-    explicit_metrics, unsupported_metric = _detect_metrics(question)
+    explicit_filters, grouping_question, ambiguous_filters = extract_dimension_filters(question)
+    explicit_metrics, unsupported_metric = _detect_metrics(grouping_question if english else question)
     explicit_analysis = _detect_analysis_type(question)
     if explicit_analysis == "share":
         if explicit_metrics == ("repurchase_rate",) and re.search(r"复购(?:的)?(?:用户|会员|客户)占比", question.replace(" ", "")):
             explicit_analysis = "aggregate"
         elif not explicit_metrics and not unsupported_metric and "销售" in question:
             explicit_metrics = ("gmv",)
-    explicit_filters, grouping_question, ambiguous_filters = extract_dimension_filters(question)
     explicit_dimensions = _detect_dimensions(grouping_question)
     supplied_dimensions = tuple(dimension for dimension in supplied_dimensions if dimension not in explicit_filters)
     inherited_dimensions = tuple(dimension for dimension in inherited_dimensions if dimension not in explicit_filters)
@@ -371,13 +350,19 @@ def build_query_spec(
         clarification = "当前数据只有订单，没有曝光、访问或点击数据，无法计算转化率。请补充漏斗数据或改问销售额、订单量等已有指标。"
     elif unsupported_metric == "profit":
         clarification = "当前数据没有成本字段，无法计算利润或毛利率。请补充成本数据或改问销售额。"
-    elif needs_time_clarification(question):
-        clarification = (
-            "请明确要查询的时间范围，例如上个月、近 7 天或 2026 年。"
-            if not english
-            else "Please specify a supported time range, such as last month or the last 7 days."
-        )
-    elif any(group not in _ENGLISH_GROUPS for group in _english_group_labels(grouping_question)):
+    elif time_issue := time_scope_issue(question):
+        if time_issue == "quarter_year":
+            clarification = (
+                "请补充要查询的季度年份，例如「2026 年第三季度销售额」。"
+                if not english else "Which year should I use for that quarter? You can ask for 2026 Q3 revenue."
+            )
+        else:
+            clarification = (
+                "请明确要查询的时间范围，例如上个月、近 7 天或 2026 年。"
+                if not english
+                else "Please specify a supported time range, such as last month or the last 7 days."
+            )
+    elif any(group not in ENGLISH_GROUPS for group in _english_group_labels(grouping_question)):
         clarification = (
             "请明确要分组的维度，例如渠道、类目或地区。"
             if not english
@@ -1077,17 +1062,17 @@ def _detect_dimensions(question: str) -> tuple[str, ...]:
         dimensions.append("order_month")
     elif any(token in text for token in ("趋势", "每日", "每天", "按天")):
         dimensions.append("order_date")
-    if ranked_group := _ENGLISH_TOP_GROUP.search(question):
-        dimensions.append(_ENGLISH_GROUPS[" ".join(ranked_group[1].lower().split())])
+    if ranked_group := ENGLISH_TOP_GROUP.search(question):
+        dimensions.append(ENGLISH_GROUPS[" ".join(ranked_group[1].lower().split())])
     dimensions.extend(
-        _ENGLISH_GROUPS[group] for group in _english_group_labels(question) if group in _ENGLISH_GROUPS
+        ENGLISH_GROUPS[group] for group in _english_group_labels(question) if group in ENGLISH_GROUPS
     )
     return _unique(dimensions)
 
 
 def _english_group_labels(question: str) -> tuple[str, ...]:
     # In "top 5 products by units", "by units" names the sort metric.
-    if (ranked_group := _ENGLISH_TOP_GROUP.search(question)) and (
+    if (ranked_group := ENGLISH_TOP_GROUP.search(question)) and (
         rank_by := _ENGLISH_RANK_BY.match(question, ranked_group.end())
     ):
         if metric := ENGLISH_METRIC.match(question, rank_by.end()):
@@ -1100,7 +1085,7 @@ def _english_group_labels(question: str) -> tuple[str, ...]:
     ]
     for prefix in _ENGLISH_SHARE_GROUP.findall(question):
         prefix_groups = [" ".join(group.split()) for group in re.split(_ENGLISH_GROUP_SEPARATOR, prefix)]
-        if any(group in _ENGLISH_GROUPS for group in prefix_groups):
+        if any(group in ENGLISH_GROUPS for group in prefix_groups):
             groups.extend(prefix_groups)
     return tuple(groups)
 

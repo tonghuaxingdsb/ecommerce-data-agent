@@ -77,6 +77,9 @@ _ENGLISH_SENSITIVE_ACTIONS = re.compile(
 _ENGLISH_UNSUPPORTED_DATA_TERMS = re.compile(
     r"\b(?:refund rates?|return rates?|retention rates?|churn(?: rates?)?|advertising|roi|roas|net sales)\b",
 )
+_INVENTORY_REPLENISHMENT = re.compile(
+    r"补(?:充)?(?:多少件?|几件)库存|库存(?:应该|应|要|需要|需|还要|还需)?补(?:充)?(?:多少|几件)"
+)
 
 
 def match_capability(question: str, *, has_query_context: bool = False) -> CapabilityDecision:
@@ -152,7 +155,10 @@ def match_capability(question: str, *, has_query_context: bool = False) -> Capab
             reason=scope_reason,
         )
     forecast_horizon = detect_forecast_horizon(question)
-    inventory_action = any(token in text for token in ("备货", "补货", "采购量", "准备多少库存", "库存量"))
+    inventory_action = (
+        any(token in text for token in ("备货", "补货", "采购量", "准备多少库存", "库存量", "库存规划"))
+        or _INVENTORY_REPLENISHMENT.search(text)
+    )
     future_signal = forecast_horizon is not None or any(token in text for token in ("预测", "预计", "预估", "趋势"))
     if inventory_action and future_signal:
         return CapabilityDecision(

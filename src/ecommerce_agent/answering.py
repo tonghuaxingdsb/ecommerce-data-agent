@@ -52,6 +52,9 @@ def build_chinese_analysis(
     if not rows:
         if campaign_match(spec.time_range or ""):
             return f"现有数据在{spec.time_range}当天未返回符合查询条件的记录。"
+        period = parse_time_intent(spec.time_range or question)
+        if period.calendar_quarter:
+            return f"现有数据中没有{period.label}符合查询条件的记录。"
         year = explicit_calendar_year(spec.time_range or question)
         if year is not None:
             return f"现有数据中没有 {year} 年符合查询条件的记录。"
@@ -359,15 +362,20 @@ _ENGLISH_GROUPS = {
 def build_english_analysis(
     question: str, intent: str, rows: list[dict[str, Any]], query_spec: dict[str, Any] | None = None
 ) -> str:
+    time_range = (query_spec or {}).get("time_range") or question
+    period = parse_time_intent(time_range)
+    quarter = f"Q{period.calendar_quarter} {period.calendar_year}" if period.calendar_quarter else None
     if not rows:
-        year = explicit_calendar_year((query_spec or {}).get("time_range") or question)
+        if quarter:
+            return f"The available data has no records matching the query for {quarter}."
+        year = explicit_calendar_year(time_range)
         if year is not None:
             return f"The available data has no records matching the query for {year}."
         return "The query returned no rows. Try widening the time range or relaxing the filters."
     first = rows[0]
     if intent == "sales_overview" and not (query_spec or {}).get("dimensions") and has_sales_comparison_results(first):
         spec = build_query_spec(question, query_spec, inherited=query_spec if is_time_only_question(question) else None)
-        return _build_english_sales_comparison(question, first, spec)
+        return _build_english_sales_comparison(question, first, spec, quarter or "the current period")
 
     group_columns = [column for column in _ENGLISH_GROUPS if column in first]
     trend = group_columns in (["order_date"], ["order_month"])
@@ -391,7 +399,7 @@ def build_english_analysis(
 
     if not details:
         if set(_ENGLISH_METRICS).intersection(first):
-            return "The query returned no usable metric values for the selected scope."
+            return f"The query returned no usable metric values for {quarter or 'the selected scope'}."
         return f"The query returned {len(rows):,} result{'s' if len(rows) != 1 else ''}. See the results table for details."
 
     groups = [
@@ -399,6 +407,8 @@ def build_english_analysis(
         for column, (label, translations) in _ENGLISH_GROUPS.items() if first.get(column) is not None
     ]
     scope = f" for {', '.join(groups)}" if groups else ""
+    if quarter:
+        scope += f" in {quarter}"
     summary = f"{'. '.join(details)}{scope}."
     if len(rows) == 1:
         return summary
@@ -407,7 +417,9 @@ def build_english_analysis(
     return f"{summary} The results table includes {len(rows):,} groups."
 
 
-def _build_english_sales_comparison(question: str, row: dict[str, Any], spec: QuerySpec) -> str:
+def _build_english_sales_comparison(
+    question: str, row: dict[str, Any], spec: QuerySpec, current_period: str
+) -> str:
     year_over_year = spec.comparison == "yoy"
     comparison_period = "the same period last year" if year_over_year else "the previous period"
     comparison_label = "year over year" if year_over_year else "from the previous period"
@@ -416,10 +428,10 @@ def _build_english_sales_comparison(question: str, row: dict[str, Any], spec: Qu
         label, kind = _ENGLISH_METRICS[metric]
         current, previous, change_pct = _sales_comparison_numbers(row, metric)
         if current is None:
-            summaries.append(f"{label} was unavailable for the current period.")
+            summaries.append(f"{label} was unavailable for {current_period}.")
         else:
             current_value = f"CNY {current:,.2f}" if kind == "currency" else f"{current:,.0f}"
-            summaries.append(f"{label} was {current_value} for the current period.")
+            summaries.append(f"{label} was {current_value} for {current_period}.")
         if previous is None:
             summaries.append(f"{label} was unavailable for {comparison_period}.")
         else:
