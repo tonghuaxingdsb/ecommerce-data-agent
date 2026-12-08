@@ -5,6 +5,7 @@ from threading import Lock
 from typing import Any, Iterable
 
 from ecommerce_agent.capabilities import requires_fresh_context
+from ecommerce_agent.dimension_filters import english_filter_follow_up
 from ecommerce_agent.time_intelligence import is_time_only_question
 
 
@@ -44,7 +45,7 @@ def is_follow_up_question(
     turns = list(history or [])
     if not turns:
         return False
-    if is_time_only_question(question):
+    if is_time_only_question(question) or english_filter_follow_up(question) is not None:
         previous = turns[-1]
         spec = previous.query_spec if isinstance(previous, ConversationTurn) else previous.get("query_spec", {})
         return bool(

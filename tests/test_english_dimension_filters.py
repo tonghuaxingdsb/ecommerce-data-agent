@@ -3,9 +3,44 @@ from __future__ import annotations
 import pytest
 
 from ecommerce_agent.agent import build_agent_graph
+from ecommerce_agent.dimension_filters import english_filter_follow_up, extract_dimension_filters
 from ecommerce_agent.llm import RuleBasedGateway
 from ecommerce_agent.sql_tool import SQLExecutionResult
 from ecommerce_agent.text_to_sql import fallback_sql_plan
+
+
+@pytest.mark.parametrize(
+    ("question", "field", "value"),
+    [
+        ("what about south china?", "area", "华南"),
+        ("What about the North Region？", "area", "华北"),
+        ("and the search channel?", "channel", "搜索"),
+        ("How about Beauty?", "category", "美妆个护"),
+        ("same for Black Gold members", "vip_level", "黑金"),
+        ("switch to Livestream instead!", "channel", "直播"),
+    ],
+)
+def test_english_filter_only_follow_up_resolves_a_canonical_value(question, field, value):
+    assert english_filter_follow_up(question) == (field, value)
+    filters, grouping_question, ambiguous = extract_dimension_filters(question)
+    assert filters == {field: value}
+    assert not grouping_question.strip()
+    assert not ambiguous
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "what about the weather in South China?",
+        "what about last month?",
+        "what about South China and North China?",
+        "and the premium members?",
+        "switch to the north region for order count",
+        "search",
+    ],
+)
+def test_unrelated_or_non_filter_only_text_is_not_a_filter_follow_up(question):
+    assert english_filter_follow_up(question) is None
 
 
 @pytest.mark.parametrize(

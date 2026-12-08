@@ -6,6 +6,7 @@ import psycopg
 import pytest
 
 from ecommerce_agent.answering import build_fallback_analysis
+from ecommerce_agent.conversation import inherited_query_spec
 from ecommerce_agent.semantic import build_query_spec
 from ecommerce_agent.text_to_sql import fallback_sql_plan, parse_sql_plan
 from ecommerce_agent.time_intelligence import parse_time_intent
@@ -20,6 +21,9 @@ from ecommerce_agent.time_intelligence import parse_time_intent
         ("2026年Q3销售额", 3, 7, "2026年第三季度"),
         ("2026 Q3 revenue", 3, 7, "2026年第三季度"),
         ("revenue in 2026 Q3", 3, 7, "2026年第三季度"),
+        ("Q3 2026 revenue", 3, 7, "2026年第三季度"),
+        ("Q3 of 2026 revenue", 3, 7, "2026年第三季度"),
+        ("revenue in Q3 2026", 3, 7, "2026年第三季度"),
         ("2026年第4季度销售额", 4, 10, "2026年第四季度"),
     ],
 )
@@ -49,6 +53,9 @@ def test_numbered_quarter_controls_query_scope_and_summary(question, quarter, st
         ("2026年第三季度和上季度销售额", "明确"),
         ("2026 Q3 and 2025 Q3 revenue", "time range"),
         ("revenue in 2026 Q3 and this month", "time range"),
+        ("revenue in Q3 2026 and this month", "time range"),
+        ("Q3 2026 and Q4 of 2025 revenue", "time range"),
+        ("revenue in Q3 2026-09", "time range"),
         ("2026年Q5销售额", "明确"),
     ],
 )
@@ -69,6 +76,38 @@ def test_numbered_quarter_followup_preserves_metric_dimension_and_filter():
     assert "r.area = '华东'" in plan.candidate_sql
 
 
+@pytest.mark.parametrize("question", ["What about Q3 of 2026?", "In Q3 2026?"])
+def test_quarter_first_followup_preserves_english_query_scope(question):
+    previous_question = "orders by channel for East China last month"
+    history = [{"question": previous_question, "query_spec": build_query_spec(previous_question).to_dict()}]
+    inherited = inherited_query_spec(question, history)
+    plan = fallback_sql_plan(question, "sales_overview", inherited)
+
+    assert not plan.needs_clarification
+    assert plan.query_spec["time_range"] == "2026年第三季度"
+    assert plan.query_spec["metrics"] == ("orders",)
+    assert plan.query_spec["dimensions"] == ("channel",)
+    assert "r.area = '华东'" in plan.candidate_sql
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "revenue by channel for East China in Q3 2026",
+        "revenue by channel in Q3 of 2026 for East China",
+    ],
+)
+def test_quarter_first_keeps_english_filter_and_grouping(question):
+    expected = fallback_sql_plan("revenue by channel for East China in 2026 Q3", "sales_overview")
+    plan = fallback_sql_plan(question, "sales_overview")
+
+    assert not plan.needs_clarification
+    assert plan.query_spec["time_range"] == "2026年第三季度"
+    assert plan.query_spec["dimensions"] == ("channel",)
+    assert "r.area = '华东'" in plan.candidate_sql
+    assert plan.candidate_sql == expected.candidate_sql
+
+
 def test_numbered_quarter_amount_and_missing_data_use_exact_postgres_boundaries():
     try:
         connection = psycopg.connect("postgresql://agent:agent@localhost:5432/ecommerce_agent", connect_timeout=1)
@@ -85,9 +124,9 @@ def test_numbered_quarter_amount_and_missing_data_use_exact_postgres_boundaries(
                 (5, '2026-10-01', 'paid', 300, 1),
                 (6, '2026-07-01', 'refunded', 500, 1)
         """)
-        question = "2026年第三季度销售额"
-        plan = fallback_sql_plan(question, "sales_overview")
-        assert connection.execute(plan.candidate_sql).fetchall() == [(310,)]
+        for question in ("2026年第三季度销售额", "Q3 2026 revenue", "Q3 of 2026 revenue", "revenue in Q3 2026"):
+            plan = fallback_sql_plan(question, "sales_overview")
+            assert connection.execute(plan.candidate_sql).fetchall() == [(310,)]
 
         comparison = fallback_sql_plan("2026年第三季度销售额同比去年同期", "sales_overview")
         assert connection.execute(comparison.candidate_sql).fetchone()[0:6:3] == (310, 11)
@@ -102,8 +141,8 @@ def test_numbered_quarter_amount_and_missing_data_use_exact_postgres_boundaries(
             assert message in build_fallback_analysis(empty_question, "sales_overview", rows, language, plan.query_spec)
 
 
-def test_english_numbered_quarter_summary_names_the_period():
-    question = "2026 Q3 revenue"
+@pytest.mark.parametrize("question", ["2026 Q3 revenue", "Q3 2026 revenue", "Q3 of 2026 revenue", "revenue in Q3 2026"])
+def test_english_numbered_quarter_summary_names_the_period(question):
     plan = fallback_sql_plan(question, "sales_overview")
     assert build_fallback_analysis(question, "sales_overview", [{"gmv": 310}], "en", plan.query_spec) == (
         "GMV was CNY 310.00 in Q3 2026."

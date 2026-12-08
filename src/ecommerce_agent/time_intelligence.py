@@ -41,8 +41,10 @@ _YEAR_PATTERN = re.compile(r"(?<!\d)([1-9]\d{3})\s*年(?!\s*[0-9０-９一二三
 _ENGLISH_YEAR = re.compile(r"\bin\s+([1-9]\d{3})\b(?![-/.]\d)", re.IGNORECASE)
 _QUARTER_ORDINALS = "一二三四"
 _NUMBERED_QUARTER = re.compile(
-    r"(?<![a-z0-9])(?:(?P<year>[1-9][0-9]{3})\s*(?:年\s*(?:的\s*)?|-\s*)?)?"
-    r"(?:第?\s*(?P<ordinal>[一二三四1-4])\s*季度|q(?P<index>[1-4])(?![a-z0-9]))",
+    r"(?<![a-z0-9])(?:"
+    r"q(?P<index_first>[1-4])\s+(?:of\s+)?(?P<year_last>[1-9][0-9]{3})\b(?![-/.]\d)"
+    r"|(?:(?P<year_first>[1-9][0-9]{3})\s*(?:年\s*(?:的\s*)?|-\s*)?)?"
+    r"(?:第?\s*(?P<ordinal>[一二三四1-4])\s*季度|q(?P<index_last>[1-4])(?![a-z0-9])))",
     re.IGNORECASE,
 )
 _ENGLISH_RELATIVE = {
@@ -89,13 +91,17 @@ def explicit_calendar_year(question: str) -> int | None:
     return int(match[1]) if match else None
 
 
+def _quarter_year(quarter: re.Match[str]) -> str | None:
+    return quarter["year_first"] or quarter["year_last"]
+
+
 def is_time_only_question(question: str) -> bool:
     text = " ".join(question.strip().rstrip("？?。.!！").split()).lower()
     text = re.sub(r"^(?:那\s*|(?:what|how)\s+about\s+|and\s+)", "", text)
     text = re.sub(r"\s*呢$", "", text)
-    return any(pattern.fullmatch(text) for pattern in (
+    return bool(_NUMBERED_QUARTER.fullmatch(text.removeprefix("in "))) or any(pattern.fullmatch(text) for pattern in (
         _RELATIVE_PERIOD, _NUMBERED_MONTH, _ROLLING_DAYS_PATTERN, _ENGLISH_DATE, _ENGLISH_YEAR, _YEAR_PATTERN,
-        _CAMPAIGN_PATTERN, _NUMBERED_QUARTER,
+        _CAMPAIGN_PATTERN,
     ))
 
 
@@ -128,7 +134,7 @@ def time_scope_issue(question: str) -> str | None:
     remaining = _ROLLING_DAYS_PATTERN.sub("", remaining)
     if _UNSUPPORTED_DATE.search(_NUMBERED_MONTH.sub("", remaining)):
         return "unsupported"
-    return "quarter_year" if quarter and not quarter["year"] else None
+    return "quarter_year" if quarter and not _quarter_year(quarter) else None
 
 
 def parse_time_intent(question: str) -> TimeIntent:
@@ -141,13 +147,13 @@ def parse_time_intent(question: str) -> TimeIntent:
     day_match = _ROLLING_DAYS_PATTERN.search(text)
     quarter = _NUMBERED_QUARTER.search(question)
     calendar_quarter = None
-    if quarter and quarter["year"]:
-        calendar_year = int(quarter["year"])
+    if quarter and (year := _quarter_year(quarter)):
+        calendar_year = int(year)
         ordinal = quarter["ordinal"]
         calendar_quarter = (
             _QUARTER_ORDINALS.index(ordinal) + 1
             if ordinal and ordinal in _QUARTER_ORDINALS
-            else int(ordinal or quarter["index"])
+            else int(ordinal or quarter["index_first"] or quarter["index_last"])
         )
     else:
         calendar_year = explicit_calendar_year(question)
