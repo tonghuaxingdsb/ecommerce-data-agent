@@ -119,6 +119,7 @@ _ENGLISH_VALUES = {
     field: {label.lower(): value for value, label in values.items()}
     for field, values in ENGLISH_DIMENSION_VALUES.items()
 }
+_ENGLISH_VALUES["area"]["north region"] = "华北"
 _ENGLISH_VALUES["channel"].update({
     "live": "直播", "live stream": "直播", "recommendation": "推荐", "ads": "广告", "organic": "自然流量",
 })
@@ -156,6 +157,11 @@ _ENGLISH_LEADING_VALUE = re.compile(
     rf"(?=(?:['’]s?)?\s+(?:{_ENGLISH_METRIC_SCOPE})\b)",
     re.IGNORECASE,
 )
+_ENGLISH_FILTER_FOLLOW_UP = re.compile(
+    r"(?:(?:what|how)\s+about|and(?:\s+for)?|same\s+for|switch\s+to)\s+(?:the\s+)?"
+    r"(?P<scope>.+?)(?:\s+instead)?[?.!？。！]*",
+    re.IGNORECASE,
+)
 
 
 def dimension_filter_value(field: str, value: str) -> str:
@@ -183,7 +189,18 @@ def _resolve_english_filter(scope: str, field: str | None = None) -> tuple[str, 
     return None
 
 
+def english_filter_follow_up(question: str) -> tuple[str, str] | None:
+    """Resolve an English filter-only continuation to a canonical field and value."""
+    if match := _ENGLISH_FILTER_FOLLOW_UP.fullmatch(question.strip()):
+        return _resolve_english_filter(_normalize_english_value(match["scope"]))
+    return None
+
+
 def _extract_english_filters(question: str) -> tuple[dict[str, set[str]], list[tuple[int, int]], bool]:
+    if resolved := english_filter_follow_up(question):
+        field, value = resolved
+        return {field: {value}}, [(0, len(question))], False
+
     values: dict[str, set[str]] = {}
     spans = []
     unknown = False

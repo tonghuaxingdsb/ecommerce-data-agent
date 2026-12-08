@@ -14,6 +14,7 @@ from ecommerce_agent.dimension_filters import (
     dimension_filter_equalities,
     dimension_filter_sql,
     dimension_filter_value,
+    english_filter_follow_up,
     extract_dimension_filters,
 )
 from ecommerce_agent.language import detect_response_language
@@ -225,7 +226,11 @@ def build_query_spec(
     """
 
     inherited = inherited or {}
-    payload = {} if inherited and is_time_only_question(question) else payload or {}
+    filter_follow_up = bool(inherited) and english_filter_follow_up(question) is not None
+    if filter_follow_up:
+        payload = inherited
+    else:
+        payload = {} if inherited and is_time_only_question(question) else payload or {}
     capability = match_capability(question, has_query_context=bool(inherited))
     english = detect_response_language(question) == "en"
     if capability.capability == "inventory_forecast":
@@ -268,8 +273,9 @@ def build_query_spec(
         elif not explicit_metrics and not unsupported_metric and "销售" in question:
             explicit_metrics = ("gmv",)
     explicit_dimensions = _detect_dimensions(grouping_question)
-    supplied_dimensions = tuple(dimension for dimension in supplied_dimensions if dimension not in explicit_filters)
-    inherited_dimensions = tuple(dimension for dimension in inherited_dimensions if dimension not in explicit_filters)
+    if not filter_follow_up:
+        supplied_dimensions = tuple(dimension for dimension in supplied_dimensions if dimension not in explicit_filters)
+        inherited_dimensions = tuple(dimension for dimension in inherited_dimensions if dimension not in explicit_filters)
 
     metrics = explicit_metrics or supplied_metrics or inherited_metrics
     dimensions = explicit_dimensions or supplied_dimensions or inherited_dimensions
@@ -320,7 +326,7 @@ def build_query_spec(
         comparison = "mom"
 
     sort_by = _normalize_metric(payload.get("sort_by")) or _normalize_metric(inherited.get("sort_by"))
-    if metrics and (_is_ranking_question(question) or dimensions):
+    if metrics and (_is_ranking_question(question) or dimensions) and (not filter_follow_up or sort_by is None):
         sort_by = metrics[0]
     direction = "asc" if any(token in question.lower() for token in ("最低", "最少", "最差", "倒数", "滞销")) else "desc"
     if str(payload.get("sort_direction") or "").lower() in {"asc", "desc"} and not _is_ranking_question(question):
