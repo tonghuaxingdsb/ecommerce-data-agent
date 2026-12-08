@@ -105,6 +105,7 @@ def parse_sql_plan(
         or explicit_calendar_year(spec.time_range or "")
         or (bool(inherited_query_spec) and is_time_only_question(question))
         or time_intent.calendar_month is not None
+        or time_intent.calendar_quarter is not None
         or (not spec.dimensions and time_intent.period_offset != 0)
         or ((spec.dimensions or spec.time_range) and detect_response_language(question) == "en")
         or USER_METRICS.intersection(spec.metrics)

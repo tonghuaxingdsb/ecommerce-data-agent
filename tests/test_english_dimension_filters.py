@@ -63,6 +63,7 @@ def test_english_aliases_and_typed_filter_phrases(question, predicate):
     [
         "sales by channel for social media last month",
         "average order value for rose gold members last month",
+        "average order value for premium members last month",
         "platinum members average order value last month",
         "GMV for search and live last month",
     ],
@@ -92,3 +93,59 @@ def test_grouping_and_time_are_not_english_filter_values(question, dimensions, p
     assert plan.query_spec["dimensions"] == dimensions
     assert plan.query_spec["time_range"] == period
     assert plan.query_spec["filters"] == ({"field": "status", "operator": "=", "value": "paid"},)
+
+
+@pytest.mark.parametrize(
+    ("question", "metric", "dimensions", "limit", "sql_fragment"),
+    [
+        ("revenue for paid orders last month", "gmv", (), None, "SUM(o.amount) AS gmv"),
+        (
+            "average order value for paid orders last month", "avg_order_value", (), None,
+            "ROUND(SUM(o.amount) / NULLIF(COUNT(DISTINCT o.order_id), 0), 2) AS avg_order_value",
+        ),
+        ("revenue for the top 10 products last month", "gmv", ("product",), 10, "GROUP BY p.product_name"),
+        ("sales for the top 5 channels last month", "gmv", ("channel",), 5, "GROUP BY o.channel"),
+        ("how many paid orders last month", "orders", (), None, "COUNT(DISTINCT o.order_id) AS orders"),
+    ],
+)
+def test_paid_order_and_ranked_phrases_keep_the_requested_metric_and_scope(
+    question, metric, dimensions, limit, sql_fragment,
+):
+    def run_sql(sql):
+        assert sql_fragment in sql
+        assert "o.status = 'paid'" in sql
+        if limit is not None:
+            assert f"ORDER BY {metric} DESC\nLIMIT {limit}" in sql
+        row = {metric: 42}
+        return SQLExecutionResult(ok=True, sql=sql, executable_sql=sql, columns=list(row), rows=[row], row_count=1, elapsed_ms=1)
+
+    result = build_agent_graph(llm=RuleBasedGateway(), sql_runner=run_sql).invoke({"question": question})
+
+    assert result["query_spec"]["metrics"] == (metric,)
+    assert result["query_spec"]["dimensions"] == dimensions
+    assert result["query_spec"]["time_range"] == "上个月"
+    assert result["query_spec"]["limit"] == limit
+    assert result["row_count"] == 1
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "revenue for refunded orders last month",
+        "average order value for canceled orders last month",
+        "number of refunded orders for paid orders last month",
+    ],
+)
+def test_incompatible_order_status_needs_clarification(question):
+    plan = fallback_sql_plan(question, "sales_overview")
+
+    assert plan.needs_clarification
+    assert plan.candidate_sql == ""
+
+
+def test_refunded_order_counts_keep_refunded_scope():
+    plan = fallback_sql_plan("number of refunded orders last month", "sales_overview")
+
+    assert not plan.needs_clarification
+    assert plan.query_spec["metrics"] == ("refunded_orders",)
+    assert "o.status = 'refunded'" in plan.candidate_sql

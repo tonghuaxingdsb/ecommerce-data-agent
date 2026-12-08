@@ -50,6 +50,29 @@ ENGLISH_DIMENSION_VALUES = {
     "vip_level": {"普通": "Standard", "银卡": "Silver", "金卡": "Gold", "黑金": "Black Gold"},
 }
 
+ENGLISH_GROUPS = {
+    "channel": "channel",
+    "channels": "channel",
+    "category": "category",
+    "categories": "category",
+    "region": "area",
+    "regions": "area",
+    "product": "product",
+    "products": "product",
+    "sku": "product",
+    "skus": "product",
+    "membership level": "vip_level",
+    "membership levels": "vip_level",
+    "vip level": "vip_level",
+    "vip levels": "vip_level",
+    "day": "order_date",
+    "month": "order_month",
+}
+ENGLISH_TOP_GROUP = re.compile(
+    rf"\btop(?:\s*\d+)?\s+({'|'.join(group.replace(' ', r'\s+') for group in ENGLISH_GROUPS)})\b",
+    re.IGNORECASE | re.ASCII,
+)
+
 _FILTER_VALUE_LABELS_ZH = {
     "area": "{value}地区",
     "channel": "{value}渠道",
@@ -122,6 +145,8 @@ _ENGLISH_SCOPE = re.compile(
     re.IGNORECASE,
 )
 _ENGLISH_TIME_SCOPE = re.compile(rf"(?:{_ENGLISH_TIME_REFERENCE})\b", re.IGNORECASE)
+_ENGLISH_PAID_ORDER_SCOPE = re.compile(r"paid orders?")
+_ENGLISH_REFUNDED_ORDERS = re.compile(r"\brefunded\s+orders?\b", re.IGNORECASE)
 _ENGLISH_METRIC_SCOPE = (
     r"sales|revenue|gmv|gross merchandise value|aov|(?:average|avg)\s+order value"
     r"|(?:refunded\s+)?orders?|units?(?:\s+sold)?|repurchase rates?"
@@ -165,8 +190,14 @@ def _extract_english_filters(question: str) -> tuple[dict[str, set[str]], list[t
     for match in _ENGLISH_SCOPE.finditer(question):
         scope = _normalize_english_value(match["scope"])
         field = _english_filter_label(match["label"].lower()) if match["label"] else None
+        if not field and _ENGLISH_PAID_ORDER_SCOPE.fullmatch(scope):
+            # The metric compiler already defaults to paid, except for refunded-order counts.
+            spans.append(match.span())
+            unknown |= bool(_ENGLISH_REFUNDED_ORDERS.search(question))
+            continue
         if not field and (
             _ENGLISH_TIME_SCOPE.match(scope)
+            or ENGLISH_TOP_GROUP.fullmatch(scope)
             or scope in {"ascending order", "descending order", "detail", "total", "cny", "rmb"}
             or re.fullmatch(rf"all(?:\s+(?:{_ENGLISH_FIELD}))?", scope)
             or re.fullmatch(_ENGLISH_METRIC_SCOPE, scope)
