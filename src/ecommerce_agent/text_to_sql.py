@@ -5,6 +5,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from ecommerce_agent.capabilities import english_metric_or_group_follow_up
 from ecommerce_agent.conversation import is_ambiguous_metric_question
 from ecommerce_agent.dimension_filters import DIMENSION_FILTER_COLUMNS
 from ecommerce_agent.language import detect_response_language
@@ -103,7 +104,10 @@ def parse_sql_plan(
         or spec.needs_clarification
         or campaign_match(spec.time_range or "")
         or explicit_calendar_year(spec.time_range or "")
-        or (bool(inherited_query_spec) and is_time_only_question(question))
+        or (
+            bool(inherited_query_spec)
+            and (is_time_only_question(question) or english_metric_or_group_follow_up(question) is not None)
+        )
         or time_intent.calendar_month is not None
         or time_intent.calendar_quarter is not None
         or (not spec.dimensions and time_intent.period_offset != 0)

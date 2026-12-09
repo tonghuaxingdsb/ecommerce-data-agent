@@ -6,7 +6,7 @@ from typing import Any, Callable, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from ecommerce_agent.answering import build_fallback_analysis, has_sales_comparison_results, is_usable_analysis
-from ecommerce_agent.capabilities import match_capability
+from ecommerce_agent.capabilities import english_metric_or_group_follow_up, match_capability
 from ecommerce_agent.charting import build_chart_spec
 from ecommerce_agent.conversation import ConversationTurn, inherited_query_spec, resolve_follow_up
 from ecommerce_agent.dimension_filters import english_filter_follow_up, format_dimension_scope
@@ -106,7 +106,10 @@ def build_agent_graph(llm: CompletionGateway | None = None, sql_runner: SQLRunne
         inherited = state.get("inherited_query_spec")
         use_capability_plan = state.get("capability") != "semantic_sql"
         grounded_follow_up = inherited and (
-            not gateway.is_configured or has_explicit_grouping(question) or english_filter_follow_up(question) is not None
+            not gateway.is_configured
+            or has_explicit_grouping(question)
+            or english_filter_follow_up(question) is not None
+            or english_metric_or_group_follow_up(question) is not None
         )
         if use_capability_plan or grounded_follow_up:
             plan = fallback_sql_plan(

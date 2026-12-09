@@ -4,7 +4,7 @@ import re
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Iterable
 
-from ecommerce_agent.capabilities import ENGLISH_METRIC, match_capability
+from ecommerce_agent.capabilities import ENGLISH_METRIC, english_metric_or_group_follow_up, match_capability
 from ecommerce_agent.dimension_filters import (
     DIMENSION_FILTER_COLUMNS,
     DIMENSION_FILTER_JOINS,
@@ -227,7 +227,8 @@ def build_query_spec(
 
     inherited = inherited or {}
     filter_follow_up = bool(inherited) and english_filter_follow_up(question) is not None
-    if filter_follow_up:
+    follow_up_slot, follow_up_value = (english_metric_or_group_follow_up(question) if inherited else None) or (None, None)
+    if filter_follow_up or follow_up_slot:
         payload = inherited
     else:
         payload = {} if inherited and is_time_only_question(question) else payload or {}
@@ -266,6 +267,8 @@ def build_query_spec(
     inherited_dimensions = _normalize_many(inherited.get("dimensions"), _DIMENSION_ALIASES)
     explicit_filters, grouping_question, ambiguous_filters = extract_dimension_filters(question)
     explicit_metrics, unsupported_metric = _detect_metrics(grouping_question if english else question)
+    if follow_up_slot == "metric" and follow_up_value is not None:
+        explicit_metrics = (follow_up_value,)
     explicit_analysis = _detect_analysis_type(question)
     if explicit_analysis == "share":
         if explicit_metrics == ("repurchase_rate",) and re.search(r"复购(?:的)?(?:用户|会员|客户)占比", question.replace(" ", "")):
@@ -273,6 +276,8 @@ def build_query_spec(
         elif not explicit_metrics and not unsupported_metric and "销售" in question:
             explicit_metrics = ("gmv",)
     explicit_dimensions = _detect_dimensions(grouping_question)
+    if follow_up_slot == "dimension" and follow_up_value is not None:
+        explicit_dimensions = (follow_up_value,)
     if not filter_follow_up:
         supplied_dimensions = tuple(dimension for dimension in supplied_dimensions if dimension not in explicit_filters)
         inherited_dimensions = tuple(dimension for dimension in inherited_dimensions if dimension not in explicit_filters)
@@ -326,6 +331,8 @@ def build_query_spec(
         comparison = "mom"
 
     sort_by = _normalize_metric(payload.get("sort_by")) or _normalize_metric(inherited.get("sort_by"))
+    if follow_up_slot == "metric" and sort_by not in metrics:
+        sort_by = None
     if metrics and (_is_ranking_question(question) or dimensions) and (not filter_follow_up or sort_by is None):
         sort_by = metrics[0]
     direction = "asc" if any(token in question.lower() for token in ("最低", "最少", "最差", "倒数", "滞销")) else "desc"
@@ -348,6 +355,8 @@ def build_query_spec(
             limit = 10
 
     minimum_sample_size = payload.get("minimum_sample_size")
+    if follow_up_slot == "metric" and "repurchase_rate" not in metrics:
+        minimum_sample_size = None
     if not isinstance(minimum_sample_size, int) or minimum_sample_size < 1:
         minimum_sample_size = 20 if "repurchase_rate" in metrics and dimensions else None
 
