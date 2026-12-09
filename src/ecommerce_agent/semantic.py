@@ -235,6 +235,24 @@ def build_query_spec(
     capability = match_capability(question, has_query_context=bool(inherited))
     english = detect_response_language(question) == "en"
     if capability.capability == "inventory_forecast":
+        explicit_filters, grouping_question, ambiguous_filters = extract_dimension_filters(question)
+        dimensions = _detect_dimensions(grouping_question)
+        if (
+            explicit_filters
+            or ambiguous_filters
+            or set(dimensions).intersection(DIMENSION_FILTER_COLUMNS)
+            or re.search(r"地区|区域|大区|省份|城市|会员|渠道|品牌|仓库|分仓|门店|\bVIP\b", grouping_question, re.IGNORECASE | re.ASCII)
+        ):
+            return QuerySpec(
+                task_type=capability.task_type,
+                capability=capability.capability,
+                needs_clarification=True,
+                clarifying_question=(
+                    "目前只有商品总库存。补货计划只支持按商品计算整体补货量，"
+                    "暂不支持按地区、会员、渠道等范围筛选或拆分。"
+                    "如需整体计划，可以问「未来 30 天各商品补货量」。"
+                ),
+            )
         return QuerySpec(
             metrics=("units",),
             dimensions=("product",),
