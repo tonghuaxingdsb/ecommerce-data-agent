@@ -157,7 +157,7 @@ _ENGLISH_LEADING_VALUE = re.compile(
     rf"(?=(?:['’]s?)?\s+(?:{_ENGLISH_METRIC_SCOPE})\b)",
     re.IGNORECASE,
 )
-_ENGLISH_FILTER_FOLLOW_UP = re.compile(
+_ENGLISH_FOLLOW_UP = re.compile(
     r"(?:(?:what|how)\s+about|and(?:\s+for)?|same\s+for|switch\s+to)\s+(?:the\s+)?"
     r"(?P<scope>.+?)(?:\s+instead)?[?.!？。！]*",
     re.IGNORECASE,
@@ -189,10 +189,16 @@ def _resolve_english_filter(scope: str, field: str | None = None) -> tuple[str, 
     return None
 
 
+def english_follow_up_subject(question: str) -> str | None:
+    if match := _ENGLISH_FOLLOW_UP.fullmatch(question.strip()):
+        return _normalize_english_value(match["scope"])
+    return None
+
+
 def english_filter_follow_up(question: str) -> tuple[str, str] | None:
     """Resolve an English filter-only continuation to a canonical field and value."""
-    if match := _ENGLISH_FILTER_FOLLOW_UP.fullmatch(question.strip()):
-        return _resolve_english_filter(_normalize_english_value(match["scope"]))
+    if subject := english_follow_up_subject(question):
+        return _resolve_english_filter(subject)
     return None
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from math import isfinite
 from typing import Any
 
+from ecommerce_agent.capabilities import english_metric_or_group_follow_up
 from ecommerce_agent.dimension_filters import ENGLISH_DIMENSION_VALUES, english_filter_follow_up
 from ecommerce_agent.semantic import (
     DIMENSION_RESULT_COLUMNS,
@@ -374,7 +375,11 @@ def build_english_analysis(
         return "The query returned no rows. Try widening the time range or relaxing the filters."
     first = rows[0]
     if intent == "sales_overview" and not (query_spec or {}).get("dimensions") and has_sales_comparison_results(first):
-        context_only = is_time_only_question(question) or english_filter_follow_up(question) is not None
+        context_only = (
+            is_time_only_question(question)
+            or english_filter_follow_up(question) is not None
+            or english_metric_or_group_follow_up(question) is not None
+        )
         spec = build_query_spec(question, query_spec, inherited=query_spec if context_only else None)
         return _build_english_sales_comparison(question, first, spec, quarter or "the current period")
 

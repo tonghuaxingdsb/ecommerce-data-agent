@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from ecommerce_agent.dimension_filters import english_filter_follow_up
+from ecommerce_agent.dimension_filters import ENGLISH_GROUPS, english_filter_follow_up, english_follow_up_subject
 from ecommerce_agent.language import detect_response_language
 from ecommerce_agent.time_intelligence import campaign_match, is_time_only_question
 
@@ -83,6 +83,18 @@ _INVENTORY_REPLENISHMENT = re.compile(
 )
 
 
+def english_metric_or_group_follow_up(question: str) -> tuple[str, str] | None:
+    """Recognize a continuation that changes just one analytical slot."""
+    subject = english_follow_up_subject(question)
+    if not subject:
+        return None
+    if (match := ENGLISH_METRIC.fullmatch(subject)) and match.lastgroup:
+        return "metric", match.lastgroup
+    if group := ENGLISH_GROUPS.get(subject.removeprefix("by ")):
+        return "dimension", group
+    return None
+
+
 def match_capability(question: str, *, has_query_context: bool = False) -> CapabilityDecision:
     """Map an open-ended request to a registered executable capability.
 
@@ -154,7 +166,14 @@ def match_capability(question: str, *, has_query_context: bool = False) -> Capab
             task_type="unsupported_business", capability="unsupported_business", supported=False, inherit_context=False,
             reason=reason,
         )
-    if filter_follow_up or (not in_scope and not (has_query_context and is_time_only_question(question))):
+    analysis_follow_up = english_metric_or_group_follow_up(question) is not None
+    if analysis_follow_up and not has_query_context:
+        return CapabilityDecision(
+            task_type="out_of_scope", capability="out_of_scope", supported=False, inherit_context=False,
+            reason="Please include the metric and scope in a full question to start an analysis.",
+        )
+    context_in_scope = has_query_context and (is_time_only_question(question) or analysis_follow_up)
+    if filter_follow_up or not (in_scope or context_in_scope):
         return CapabilityDecision(
             task_type="out_of_scope", capability="out_of_scope", supported=False, inherit_context=False,
             reason=scope_reason,
