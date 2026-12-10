@@ -331,17 +331,6 @@ WITH bounds AS (
   WHERE o.status = 'paid'{filter_where}
 )
 """.strip()
-    if metrics == ("gmv",):
-        return f"""{period_totals}, changes AS (
-  SELECT *, ROUND((current_gmv - previous_gmv) / NULLIF(previous_gmv, 0) * 100, 2) AS change_pct
-  FROM periods
-)
-SELECT current_gmv, current_orders, current_units, previous_gmv, previous_orders, previous_units,
-       change_pct, change_pct AS gmv_mom_pct,
-       ROUND(current_gmv / NULLIF(current_orders, 0), 2) AS current_avg_order_value
-FROM changes
-""".strip(), intent
-
     # A covered period can have zero matching paid orders. An uncovered period has no baseline.
     coverage = f"""
 coverage AS (
@@ -351,24 +340,44 @@ coverage AS (
 )
 """.strip()
     measures = []
-    result = []
-    for metric in metrics:
-        current, previous = f"current_{metric}", f"previous_{metric}"
-        for period, column in (("current", current), ("previous", previous)):
+    gmv_overview = metrics == ("gmv",)
+    selected_metrics = ("gmv", "orders", "units") if gmv_overview else metrics
+    for metric in selected_metrics:
+        for period in ("current", "previous"):
             expressions = {
                 "gmv": f"COALESCE({period}_gmv, 0)",
                 "orders": f"{period}_orders",
                 "units": f"COALESCE({period}_units, 0)",
                 "avg_order_value": f"{period}_gmv / NULLIF({period}_orders, 0)",
             }
-            measures.append(f"CASE WHEN {period}_available THEN {expressions[metric]} END AS {column}")
-            result.append(f"ROUND({column}, 2) AS {column}" if metric == "avg_order_value" else column)
-        result.append(f"ROUND(100.0 * ({current} - {previous}) / NULLIF({previous}, 0), 2) AS {metric}_change_pct")
+            measures.append(f"CASE WHEN {period}_available THEN {expressions[metric]} END AS {period}_{metric}")
 
-    return f"""{period_totals}, {coverage}, measures AS (
+    covered_measures = f"""{period_totals}, {coverage}, measures AS (
   SELECT {', '.join(measures)}
   FROM periods CROSS JOIN coverage
 )
+""".strip()
+    if gmv_overview:
+        return f"""{covered_measures}, changes AS (
+  SELECT *, ROUND((current_gmv - previous_gmv) / NULLIF(previous_gmv, 0) * 100, 2) AS change_pct
+  FROM measures
+)
+SELECT current_gmv, current_orders, current_units, previous_gmv, previous_orders, previous_units,
+       change_pct, change_pct AS gmv_mom_pct,
+       ROUND(current_gmv / NULLIF(current_orders, 0), 2) AS current_avg_order_value
+FROM changes
+""".strip(), intent
+
+    result = []
+    for metric in metrics:
+        current, previous = f"current_{metric}", f"previous_{metric}"
+        if metric == "avg_order_value":
+            result.extend((f"ROUND({current}, 2) AS {current}", f"ROUND({previous}, 2) AS {previous}"))
+        else:
+            result.extend((current, previous))
+        result.append(f"ROUND(100.0 * ({current} - {previous}) / NULLIF({previous}, 0), 2) AS {metric}_change_pct")
+
+    return f"""{covered_measures}
 SELECT {', '.join(result)}
 FROM measures
 """.strip(), intent

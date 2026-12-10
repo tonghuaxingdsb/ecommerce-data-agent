@@ -305,7 +305,7 @@ def _build_chinese_sales_overview(question: str, row: dict[str, Any], spec: Quer
                 direction = "增长" if change_pct > 0 else "下降"
                 comparison_summary += f"{label}{comparison_label}{direction} {abs(change_pct):.2f}%。"
         summaries.append(current_summary + comparison_summary)
-    if metrics != ("gmv",):
+    if metrics != ("gmv",) or _finite_number(row.get("current_gmv")) is None:
         return "".join(summaries)
 
     metrics = []
