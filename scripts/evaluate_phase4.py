@@ -143,15 +143,17 @@ def period_oracle_sql(case: dict[str, Any]) -> str:
         previous = "o.order_date >= date_trunc('month', a.last_date - INTERVAL '1 year') AND o.order_date < date_trunc('month', a.last_date - INTERVAL '1 year') + INTERVAL '1 month'"
     anchor = "CROSS JOIN (SELECT max(order_date) AS last_date FROM fact_orders) a"
     if case["category"] == "comparison":
+        measures = []
+        for prefix, days in (("current", current), ("previous", previous)):
+            paid = f"WHERE ({days}) AND o.status = 'paid'"
+            covered = f"COUNT(*) FILTER (WHERE {days}) > 0"
+            measures.extend((
+                f"CASE WHEN {covered} THEN COALESCE(SUM(o.amount) FILTER ({paid}), 0) END AS {prefix}_gmv",
+                f"CASE WHEN {covered} THEN COUNT(DISTINCT o.order_id) FILTER ({paid}) END AS {prefix}_orders",
+                f"CASE WHEN {covered} THEN COALESCE(SUM(o.quantity) FILTER ({paid}), 0) END AS {prefix}_units",
+            ))
         return (
-            "WITH periods AS (SELECT "
-            f"SUM(o.amount) FILTER (WHERE {current}) AS current_gmv, "
-            f"COUNT(DISTINCT o.order_id) FILTER (WHERE {current}) AS current_orders, "
-            f"SUM(o.quantity) FILTER (WHERE {current}) AS current_units, "
-            f"SUM(o.amount) FILTER (WHERE {previous}) AS previous_gmv, "
-            f"COUNT(DISTINCT o.order_id) FILTER (WHERE {previous}) AS previous_orders, "
-            f"SUM(o.quantity) FILTER (WHERE {previous}) AS previous_units "
-            f"FROM fact_orders o {anchor} WHERE o.status = 'paid') "
+            f"WITH periods AS (SELECT {', '.join(measures)} FROM fact_orders o {anchor}) "
             "SELECT current_gmv, current_orders, current_units, previous_gmv, previous_orders, previous_units, "
             "ROUND((current_gmv - previous_gmv) / NULLIF(previous_gmv, 0) * 100, 2) AS change_pct, "
             "ROUND((current_gmv - previous_gmv) / NULLIF(previous_gmv, 0) * 100, 2) AS gmv_mom_pct, "
