@@ -326,11 +326,19 @@ def build_query_spec(
         filters = (*filters, QueryFilter(field="status", operator="=", value=status))
 
     monthly = "order_month" in dimensions
-    time_intent = parse_time_intent(question)
+    inherited_time_range = _optional_string(inherited.get("time_range"))
+    time_issue = time_scope_issue(question)
+    inherited_quarter_year = None
+    if time_issue == "quarter_year" and inherited_time_range:
+        prior_period = parse_time_intent(inherited_time_range)
+        inherited_quarter_year = prior_period.calendar_year or prior_period.campaign_year
+        if inherited_quarter_year is not None:
+            time_issue = None
+    time_intent = parse_time_intent(question, inherited_quarter_year=inherited_quarter_year)
     time_range = (
         (time_intent.label if time_intent.explicit else None)
         or (None if monthly else _optional_string(payload.get("time_range")))
-        or _optional_string(inherited.get("time_range"))
+        or inherited_time_range
     )
     if "order_date" in dimensions and not time_range:
         time_range = "近 30 天"
@@ -389,7 +397,7 @@ def build_query_spec(
         clarification = "当前数据只有订单，没有曝光、访问或点击数据，无法计算转化率。请补充漏斗数据或改问销售额、订单量等已有指标。"
     elif unsupported_metric == "profit":
         clarification = "当前数据没有成本字段，无法计算利润或毛利率。请补充成本数据或改问销售额。"
-    elif time_issue := time_scope_issue(question):
+    elif time_issue:
         if time_issue == "quarter_year":
             clarification = (
                 "请补充要查询的季度年份，例如「2026 年第三季度销售额」。"

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from ecommerce_agent.dimension_filters import ENGLISH_GROUPS, english_filter_follow_up, english_follow_up_subject
 from ecommerce_agent.language import detect_response_language
-from ecommerce_agent.time_intelligence import campaign_match, is_time_only_question
+from ecommerce_agent.time_intelligence import campaign_match, is_time_only_question, time_scope_issue
 
 
 @dataclass(frozen=True)
@@ -172,8 +172,10 @@ def match_capability(question: str, *, has_query_context: bool = False) -> Capab
             task_type="out_of_scope", capability="out_of_scope", supported=False, inherit_context=False,
             reason="Please include the metric and scope in a full question to start an analysis.",
         )
-    context_in_scope = has_query_context and (is_time_only_question(question) or analysis_follow_up)
-    if filter_follow_up or not (in_scope or context_in_scope):
+    time_only = is_time_only_question(question)
+    context_in_scope = has_query_context and (time_only or analysis_follow_up)
+    missing_quarter_year = time_only and time_scope_issue(question) == "quarter_year"
+    if filter_follow_up or not (in_scope or context_in_scope or missing_quarter_year):
         return CapabilityDecision(
             task_type="out_of_scope", capability="out_of_scope", supported=False, inherit_context=False,
             reason=scope_reason,

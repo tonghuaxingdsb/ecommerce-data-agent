@@ -76,6 +76,58 @@ def test_numbered_quarter_followup_preserves_metric_dimension_and_filter():
     assert "r.area = '华东'" in plan.candidate_sql
 
 
+@pytest.mark.parametrize(
+    ("previous_question", "question", "year", "quarter", "month"),
+    [
+        ("2026年第三季度销售额", "那 Q1 呢？", 2026, "一", 1),
+        ("2026年第三季度销售额", "那第三季度呢？", 2026, "三", 7),
+        ("Q3 2026 revenue", "What about Q1?", 2026, "一", 1),
+        ("2026年第三季度销售额", "那 Q1 2025 呢？", 2025, "一", 1),
+        ("2026年华东各渠道订单量", "那 Q1 呢？", 2026, "一", 1),
+        ("2026年双十一销售额", "那 Q1 呢？", 2026, "一", 1),
+    ],
+)
+def test_numbered_quarter_followup_inherits_only_the_missing_year(previous_question, question, year, quarter, month):
+    previous = build_query_spec(previous_question)
+    history = [{"question": previous_question, "query_spec": previous.to_dict()}]
+    inherited = inherited_query_spec(question, history)
+    label = f"{year}年第{quarter}季度"
+
+    baseline_sql = "SELECT SUM(o.amount) AS gmv FROM fact_orders o WHERE o.status = 'paid'"
+    for plan in (
+        fallback_sql_plan(question, "sales_overview", inherited),
+        parse_sql_plan(
+            json.dumps({"query_spec": previous.to_dict(), "candidate_sql": baseline_sql}),
+            "sales_overview", question, inherited,
+        ),
+    ):
+        assert not plan.needs_clarification
+        assert plan.query_spec["time_range"] == label
+        assert plan.query_spec["metrics"] == previous.metrics
+        assert plan.query_spec["dimensions"] == previous.dimensions
+        assert plan.query_spec["filters"] == previous.to_dict()["filters"]
+        assert f"date_trunc('quarter', make_date({year}, {month}, 1))" in plan.candidate_sql
+
+
+@pytest.mark.parametrize(
+    ("previous_question", "question", "message"),
+    [
+        ("", "第三季度呢？", "年份"),
+        ("", "What about Q1?", "Which year"),
+        ("近 30 天销售额", "那 Q1 呢？", "年份"),
+        ("去年销售额", "那 Q1 呢？", "年份"),
+        ("2026年第三季度销售额", "那第十一季度销售额呢？", "时间范围"),
+        ("2026年第三季度销售额", "那 Q1 和本月销售额呢？", "时间范围"),
+    ],
+)
+def test_numbered_quarter_followup_validates_time_scope_before_inheriting_year(previous_question, question, message):
+    inherited = build_query_spec(previous_question).to_dict() if previous_question else None
+    plan = fallback_sql_plan(question, "sales_overview", inherited)
+    assert plan.needs_clarification
+    assert message in plan.clarifying_question
+    assert not plan.candidate_sql
+
+
 @pytest.mark.parametrize("question", ["What about Q3 of 2026?", "In Q3 2026?"])
 def test_quarter_first_followup_preserves_english_query_scope(question):
     previous_question = "orders by channel for East China last month"
@@ -131,11 +183,21 @@ def test_numbered_quarter_amount_and_missing_data_use_exact_postgres_boundaries(
         comparison = fallback_sql_plan("2026年第三季度销售额同比去年同期", "sales_overview")
         assert connection.execute(comparison.candidate_sql).fetchone()[0:6:3] == (310, 11)
 
+        inherited = build_query_spec("2026年第三季度销售额").to_dict()
+        repeated_question = "那第三季度呢？"
+        repeated_plan = fallback_sql_plan(repeated_question, "sales_overview", inherited)
+        assert connection.execute(repeated_plan.candidate_sql).fetchall() == [(310,)]
+        assert "2026年第三季度" in build_fallback_analysis(
+            repeated_question, "sales_overview", [{"gmv": 310}], "zh", repeated_plan.query_spec,
+        )
+
         for empty_question, language, message in [
             ("2026 年第一季度销售额", "zh", "没有2026年第一季度"),
             ("2026 Q1 revenue", "en", "no records matching the query for Q1 2026"),
+            ("那 Q1 呢？", "zh", "没有2026年第一季度"),
+            ("What about Q1?", "en", "no records matching the query for Q1 2026"),
         ]:
-            plan = fallback_sql_plan(empty_question, "sales_overview")
+            plan = fallback_sql_plan(empty_question, "sales_overview", inherited)
             rows = connection.execute(plan.candidate_sql).fetchall()
             assert rows == []
             assert message in build_fallback_analysis(empty_question, "sales_overview", rows, language, plan.query_spec)
