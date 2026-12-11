@@ -41,7 +41,7 @@ _YEAR_PATTERN = re.compile(r"(?<!\d)([1-9]\d{3})\s*年(?!\s*[0-9０-９一二三
 _ENGLISH_YEAR = re.compile(r"\bin\s+([1-9]\d{3})\b(?![-/.]\d)", re.IGNORECASE)
 _QUARTER_ORDINALS = "一二三四"
 _NUMBERED_QUARTER = re.compile(
-    r"(?<![a-z0-9])(?:"
+    r"(?<![a-z0-9０-９一二三四五六七八九十])(?:"
     r"q(?P<index_first>[1-4])\s+(?:of\s+)?(?P<year_last>[1-9][0-9]{3})\b(?![-/.]\d)"
     r"|(?:(?P<year_first>[1-9][0-9]{3})\s*(?:年\s*(?:的\s*)?|-\s*)?)?"
     r"(?:第?\s*(?P<ordinal>[一二三四1-4])\s*季度|q(?P<index_last>[1-4])(?![a-z0-9])))",
@@ -137,7 +137,7 @@ def time_scope_issue(question: str) -> str | None:
     return "quarter_year" if quarter and not _quarter_year(quarter) else None
 
 
-def parse_time_intent(question: str) -> TimeIntent:
+def parse_time_intent(question: str, *, inherited_quarter_year: int | None = None) -> TimeIntent:
     english_text = " ".join(question.lower().split())
     english_date = _ENGLISH_DATE.search(english_text)
     if english_date:
@@ -147,7 +147,7 @@ def parse_time_intent(question: str) -> TimeIntent:
     day_match = _ROLLING_DAYS_PATTERN.search(text)
     quarter = _NUMBERED_QUARTER.search(question)
     calendar_quarter = None
-    if quarter and (year := _quarter_year(quarter)):
+    if quarter and (year := _quarter_year(quarter) or inherited_quarter_year):
         calendar_year = int(year)
         ordinal = quarter["ordinal"]
         calendar_quarter = (
