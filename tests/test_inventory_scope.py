@@ -17,6 +17,12 @@ from ecommerce_agent.text_to_sql import fallback_sql_plan
         ("未来 30 天按VIP补货多少", "会员"),
         ("未来 30 天直播渠道各商品补货量", "渠道"),
         ("未来 30 天各商品补货量按渠道", "渠道"),
+        ("未来 30 天各省补货量", "地区"),
+        ("未来 30 天各市补货量", "地区"),
+        ("未来 30 天各店铺补货量", "门店"),
+        ("未来 30 天各商家补货量", "商家"),
+        ("未来 30 天按市统计补货量", "地区"),
+        ("未来 30 天分店铺补货量", "门店"),
     ],
 )
 def test_scoped_inventory_plan_clarifies_without_executing_sql(question, scope):
@@ -43,6 +49,9 @@ def test_scoped_inventory_plan_clarifies_without_executing_sql(question, scope):
     [
         ("未来 30 天各商品补货量", "next_30_days"),
         ("按趋势估算下个月各商品应补多少库存", "next_calendar_month"),
+        ("为节省库存空间，未来 30 天按商品计算补货量", "next_30_days"),
+        ("未来 30 天按市场需求估算各商品补货量", "next_30_days"),
+        ("未来 30 天各 SKU 补货量", "next_30_days"),
     ],
 )
 def test_inventory_plan_uses_product_stock_without_a_scope_override(question, horizon):

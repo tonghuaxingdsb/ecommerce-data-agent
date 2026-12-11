@@ -124,6 +124,12 @@ _DIMENSION_ALIASES = {
 }
 
 _AREA_NAMES = ("华东", "华南", "华北", "西南", "华中", "西北", "东北")
+_INVENTORY_SCOPE = re.compile(
+    r"地区|区域|大区|省份|城市|会员|渠道|品牌|仓库|分仓|门店|(?ai:\bVIP\b)"
+    # Short names need a grouping marker and can also start words like 市场 or 区间.
+    r"|(?:各(?:个)?|每(?:个)?|按|分|逐)\s*"
+    r"(?:省(?!钱|时|力)|市(?!场|价|售)|县|区(?!间|分)|店|铺|商家|站点|国家)"
+)
 _ENGLISH_GROUP_WORDS = r"[a-z]+(?:\s+levels?)?"
 _ENGLISH_GROUP_SEPARATOR = r"\s*,\s*(?:and\s+)?|\s+and\s+"
 _ENGLISH_GROUP_LIST = rf"{_ENGLISH_GROUP_WORDS}(?:(?:{_ENGLISH_GROUP_SEPARATOR}){_ENGLISH_GROUP_WORDS})*"
@@ -241,7 +247,7 @@ def build_query_spec(
             explicit_filters
             or ambiguous_filters
             or set(dimensions).intersection(DIMENSION_FILTER_COLUMNS)
-            or re.search(r"地区|区域|大区|省份|城市|会员|渠道|品牌|仓库|分仓|门店|\bVIP\b", grouping_question, re.IGNORECASE | re.ASCII)
+            or _INVENTORY_SCOPE.search(grouping_question)
         ):
             return QuerySpec(
                 task_type=capability.task_type,
@@ -249,7 +255,7 @@ def build_query_spec(
                 needs_clarification=True,
                 clarifying_question=(
                     "目前只有商品总库存。补货计划只支持按商品计算整体补货量，"
-                    "暂不支持按地区、会员、渠道等范围筛选或拆分。"
+                    "暂不支持按地区、门店、商家、会员、渠道等范围筛选或拆分。"
                     "如需整体计划，可以问「未来 30 天各商品补货量」。"
                 ),
             )
