@@ -45,6 +45,43 @@ def test_time_only_follow_up_inherits_metric_through_graph(follow_up, period, sq
     assert "42.00" in result["answer"]
 
 
+@pytest.mark.parametrize(
+    "clarification_questions",
+    [("卖得怎么样？",), ("那第三季度呢？",), ("那卖得怎么样呢？", "那第三季度呢？")],
+)
+def test_time_only_follow_up_resumes_analytics_after_clarifications(clarification_questions):
+    questions_sql = []
+
+    def run_sql(sql):
+        questions_sql.append(sql)
+        return SQLExecutionResult(
+            ok=True, sql=sql, executable_sql=sql, columns=["gmv"], rows=[{"gmv": 42}], row_count=1, elapsed_ms=1
+        )
+
+    graph = build_agent_graph(RuleBasedGateway(), sql_runner=run_sql)
+    first = graph.invoke({"question": "近 30 天华东销售额"})
+    history = [ConversationTurn(question=first["question"], query_spec=first["query_spec"])]
+    for question in clarification_questions:
+        clarification = graph.invoke({"question": question, "history": history})
+        assert clarification["plan"]["needs_clarification"]
+        assert clarification["query_spec"]["needs_clarification"]
+        history.append(ConversationTurn(question=question, query_spec=clarification["query_spec"]))
+    assert len(questions_sql) == 1
+
+    result = graph.invoke({"question": "那上个月呢？", "history": history})
+
+    assert len(questions_sql) == 2
+    assert "date_trunc('month', end_date - INTERVAL '1 month')" in questions_sql[-1]
+    assert "r.area = '华东'" in questions_sql[-1]
+    assert result["intent"] == "sales_overview"
+    assert result["query_spec"]["metrics"] == ("gmv",)
+    assert result["query_spec"]["time_range"] == "上个月"
+    assert result["inherited_query_spec"] == first["query_spec"]
+    assert first["question"] in result["effective_question"]
+    assert all(question not in result["effective_question"] for question in clarification_questions)
+    assert "42.00" in result["answer"]
+
+
 def test_time_only_follow_up_uses_canonical_slots_even_with_stale_model_plan():
     previous = fallback_sql_plan("近 30 天各渠道销售额", "channel_analysis").query_spec
     model = json.dumps({

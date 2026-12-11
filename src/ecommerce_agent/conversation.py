@@ -18,11 +18,10 @@ class ConversationTurn:
 
 
 def resolve_follow_up(question: str, history: Iterable[ConversationTurn | dict[str, Any]] | None) -> str:
-    turns = list(history or [])
-    if not turns or not is_follow_up_question(question, turns):
+    context = _follow_up_context(question, history)
+    if context is None:
         return question
-    previous = turns[-1]
-    previous_question = previous.question if isinstance(previous, ConversationTurn) else previous.get("question", "")
+    previous_question, _ = context
     return f"这是同一会话中的追问。上一轮问题：「{previous_question}」。当前追问：「{question}」。未重新指定的指标、时间和筛选条件沿用上一轮。"
 
 
@@ -30,32 +29,49 @@ def inherited_query_spec(
     question: str,
     history: Iterable[ConversationTurn | dict[str, Any]] | None,
 ) -> dict[str, Any]:
-    turns = list(history or [])
-    if not turns or not is_follow_up_question(question, turns):
-        return {}
-    previous = turns[-1]
-    value = previous.query_spec if isinstance(previous, ConversationTurn) else previous.get("query_spec", {})
-    return dict(value) if isinstance(value, dict) else {}
+    context = _follow_up_context(question, history)
+    return dict(context[1]) if context is not None else {}
 
 
 def is_follow_up_question(
     question: str,
     history: Iterable[ConversationTurn | dict[str, Any]] | None,
 ) -> bool:
-    turns = list(history or [])
-    if not turns:
-        return False
+    return _follow_up_context(question, history) is not None
+
+
+def _follow_up_context(
+    question: str,
+    history: Iterable[ConversationTurn | dict[str, Any]] | None,
+) -> tuple[str, dict[str, Any]] | None:
+    for turn in reversed(list(history or [])):
+        if isinstance(turn, ConversationTurn):
+            previous_question, value = turn.question, turn.query_spec
+        else:
+            previous_question, value = turn.get("question", ""), turn.get("query_spec")
+        spec = value if isinstance(value, dict) else {}
+        if spec.get("capability") == "semantic_sql" and (spec.get("needs_clarification") or not spec.get("metrics")):
+            continue
+        # Older rule-based metric clarifications did not store a query spec.
+        if not spec and is_ambiguous_metric_question(previous_question):
+            continue
+        break
+    else:
+        return None
+
     if (
         is_time_only_question(question)
         or english_filter_follow_up(question) is not None
         or english_metric_or_group_follow_up(question) is not None
     ):
-        previous = turns[-1]
-        spec = previous.query_spec if isinstance(previous, ConversationTurn) else previous.get("query_spec", {})
-        return bool(
-            isinstance(spec, dict) and spec.get("capability") == "semantic_sql"
-            and spec.get("metrics") and not spec.get("needs_clarification")
-        )
+        if spec.get("capability") != "semantic_sql":
+            return None
+    elif not _has_follow_up_marker(question):
+        return None
+    return previous_question, spec
+
+
+def _has_follow_up_marker(question: str) -> bool:
     if requires_fresh_context(question):
         return False
     text = question.strip().lower().replace(" ", "")

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from ecommerce_agent.capabilities import english_metric_or_group_follow_up
@@ -166,12 +166,18 @@ def fallback_sql_plan(
         )
 
     if spec.analysis_type != "share" and is_ambiguous_metric_question(question):
-        return SQLPlan(
-            intent=intent,
+        spec = replace(
+            spec,
             needs_clarification=True,
             clarifying_question="你说的“卖得怎么样”具体想看销售额、订单量、销量还是客单价？",
+        )
+        return SQLPlan(
+            intent=intent,
+            needs_clarification=spec.needs_clarification,
+            clarifying_question=spec.clarifying_question,
             analysis_plan=["澄清核心指标", "确定时间范围和筛选条件"],
             summary="用户尚未指定要比较的业务指标。",
+            query_spec=spec.to_dict(),
         )
 
     if not spec.needs_clarification and not spec.comparison and spec.analysis_type != "share" and "滞销" in question:
