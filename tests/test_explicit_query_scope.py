@@ -44,7 +44,7 @@ def test_explicit_time_scope_replaces_unbounded_model_sql(question, time_range, 
         "GMV by channel on Monday",
         "近 7 天或近 30 天销售额",
         "近 7 月销售额",
-        "2026 年 5 月销售额",
+        "2026 年 5 月 3 日销售额",
     ],
 )
 def test_unsupported_explicit_scope_is_clarified(question):
