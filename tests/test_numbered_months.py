@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import json
+
+import psycopg
+import pytest
+
+from ecommerce_agent.answering import build_fallback_analysis
+from ecommerce_agent.conversation import inherited_query_spec
+from ecommerce_agent.text_to_sql import fallback_sql_plan, parse_sql_plan
+from ecommerce_agent.time_intelligence import parse_time_intent
+
+
+@pytest.mark.parametrize("question", ["2026年5月销售额", "2026年5月份销售额", "2026 年 5 月销售额", "2026年05月销售额"])
+def test_explicit_year_month_overrides_a_year_only_model_plan(question):
+    period = parse_time_intent(question)
+    assert (period.calendar_year, period.calendar_month, period.calendar_period) == (2026, 5, "month")
+
+    model = {"query_spec": {"time_range": "2026年"}, "candidate_sql": "SELECT 0 AS gmv"}
+    plan = parse_sql_plan(json.dumps(model), "sales_overview", question)
+
+    assert not plan.needs_clarification
+    assert plan.query_spec["time_range"] == "2026年5月"
+    assert "make_date(2026, 5, 1)" in plan.candidate_sql
+    assert "2026年5月" in plan.summary
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "2026年0月销售额", "2026年13月销售额", "12026年5月销售额",
+        "2026年5月和6月销售额", "2026年5月和上个月销售额", "2026年5月份至6月份销售额",
+    ],
+)
+def test_invalid_or_conflicting_year_month_requires_clarification(question):
+    plan = fallback_sql_plan(question, "sales_overview")
+    assert plan.needs_clarification
+    assert not plan.candidate_sql
+
+
+def test_explicit_month_comparison_keeps_the_requested_year():
+    plan = fallback_sql_plan("2026年5月销售额同比去年同期", "sales_overview")
+
+    assert not plan.needs_clarification
+    assert plan.query_spec["comparison"] == "yoy"
+    assert "make_date(2026, 5, 1) - INTERVAL '1 year'" in plan.candidate_sql
+
+
+def test_explicit_month_followup_replaces_period_and_retains_scope():
+    previous = "2026年第三季度华东各渠道订单量"
+    history = [{"question": previous, "query_spec": fallback_sql_plan(previous, "channel_analysis").query_spec}]
+    question = "那 2025 年 12 月份呢？"
+    plan = fallback_sql_plan(question, "channel_analysis", inherited_query_spec(question, history))
+
+    assert not plan.needs_clarification
+    assert plan.query_spec["time_range"] == "2025年12月"
+    assert plan.query_spec["metrics"] == ("orders",)
+    assert plan.query_spec["dimensions"] == ("channel",)
+    assert "r.area = '华东'" in plan.candidate_sql
+    assert "make_date(2025, 12, 1)" in plan.candidate_sql
+
+
+def test_explicit_month_uses_postgres_calendar_boundaries_and_reports_empty_month():
+    try:
+        connection = psycopg.connect("postgresql://agent:agent@localhost:5432/ecommerce_agent", connect_timeout=1)
+    except psycopg.OperationalError:
+        pytest.skip("PostgreSQL is not available.")
+    with connection:
+        connection.execute("CREATE TEMP TABLE fact_orders (order_date date, status text, amount numeric)")
+        connection.execute("""
+            INSERT INTO fact_orders VALUES
+                ('2025-06-01', 'paid', 50),
+                ('2026-04-30', 'paid', 100),
+                ('2026-05-01', 'paid', 10),
+                ('2026-05-31', 'paid', 20),
+                ('2026-05-31', 'refunded', 30),
+                ('2026-06-01', 'paid', 40)
+        """)
+        for question in ("2026年5月销售额", "5月销售额"):
+            plan = fallback_sql_plan(question, "sales_overview")
+            assert not plan.needs_clarification
+            assert connection.execute(plan.candidate_sql).fetchall() == [(30,)]
+
+        question = "2025年5月销售额"
+        plan = fallback_sql_plan(question, "sales_overview")
+        assert not plan.needs_clarification
+        rows = connection.execute(plan.candidate_sql).fetchall()
+        assert rows == []
+        answer = build_fallback_analysis(question, "sales_overview", rows, "zh", plan.query_spec)
+        assert "2025年5月" in answer and "没有" in answer

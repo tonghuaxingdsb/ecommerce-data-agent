@@ -54,7 +54,7 @@ def build_chinese_analysis(
         if campaign_match(spec.time_range or ""):
             return f"现有数据在{spec.time_range}当天未返回符合查询条件的记录。"
         period = parse_time_intent(spec.time_range or question)
-        if period.calendar_quarter:
+        if period.calendar_quarter or (period.calendar_year and period.calendar_month):
             return f"现有数据中没有{period.label}符合查询条件的记录。"
         year = explicit_calendar_year(spec.time_range or question)
         if year is not None:

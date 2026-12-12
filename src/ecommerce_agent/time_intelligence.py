@@ -61,10 +61,13 @@ _ENGLISH_RELATIVE = {
 }
 _ROLLING_DAYS_PATTERN = re.compile(r"(?:近|最近)\s*(\d+)\s*(?:天|日)")
 _NUMBERED_MONTH = re.compile(
-    r"(?<![0-9０-９])([1-9]|1[0-2])\s*月(?!\s*(?:[0-9０-９一二三四五六七八九十]|底|初|份?至|份?到))"
+    r"(?<!\d)(?:(?P<year>[1-9]\d{3})\s*年\s*)?(?P<month>0?[1-9]|1[0-2])\s*月"
+    r"(?!\s*份?\s*(?:[0-9０-９一二三四五六七八九十]|底|初|至|到))份?"
 )
 _OTHER_MONTH_SCOPE = re.compile(
-    r"(?:[1-9]\d{3}\s*年|近|过去|未来|接下来|前)\s*[0-9０-９一二三四五六七八九十]+\s*月"
+    # A malformed year must not fall back to the latest occurrence of a bare month.
+    r"(?:近|过去|未来|接下来|前|(?<!\d)(?![1-9]\d{3}\s*年)\d+\s*年)"
+    r"\s*[0-9０-９一二三四五六七八九十]+\s*月"
 )
 _RELATIVE_PERIOD = re.compile(
     r"上(?:个)?月|本月|这个月|上周|上星期|本周|这周|这个星期|上季度|本季度|这个季度|去年|今年|昨天|今天"
@@ -125,7 +128,7 @@ def time_scope_issue(question: str) -> str | None:
         for pattern in (_ENGLISH_DATE, _ENGLISH_YEAR, _YEAR_PATTERN, _ROLLING_DAYS_PATTERN, _NUMBERED_MONTH)
     )
     if explicit_count > 1 or (explicit_count and campaign_count) or (
-        _NUMBERED_MONTH.search(other_scopes) and _RELATIVE_PERIOD.search(other_scopes)
+        _NUMBERED_MONTH.search(other_scopes) and _RELATIVE_PERIOD.search(other_periods)
     ):
         return "unsupported"
     if quarter_count > 1 or (quarter_count and (explicit_count or campaign_count or _RELATIVE_PERIOD.search(other_periods))):
@@ -158,7 +161,9 @@ def parse_time_intent(question: str, *, inherited_quarter_year: int | None = Non
     else:
         calendar_year = explicit_calendar_year(question)
     month_match = None if _OTHER_MONTH_SCOPE.search(question) else _NUMBERED_MONTH.search(question)
-    calendar_month = int(month_match[1]) if month_match else None
+    calendar_month = int(month_match["month"]) if month_match else None
+    if month_match and month_match["year"]:
+        calendar_year = int(month_match["year"])
     explicit = True
     calendar_period: str | None = None
     period_offset = 0
@@ -180,12 +185,13 @@ def parse_time_intent(question: str, *, inherited_quarter_year: int | None = Non
     elif calendar_quarter:
         days, label = 90, f"{calendar_year}年第{_QUARTER_ORDINALS[calendar_quarter - 1]}季度"
         calendar_period = "quarter"
+    elif calendar_month:
+        year_prefix = f"{calendar_year}年" if calendar_year else ""
+        days, label = 30, f"{year_prefix}{calendar_month}月"
+        calendar_period = "month"
     elif calendar_year:
         days, label = 365, f"{calendar_year}年"
         calendar_period = "year"
-    elif calendar_month:
-        days, label = 30, f"{calendar_month}月"
-        calendar_period = "month"
     elif day_match:
         days = max(1, min(int(day_match.group(1)), 366))
         label = f"近 {days} 天"
@@ -257,13 +263,15 @@ def build_period_predicates(time_intent: TimeIntent, date_column: str = "o.order
         return f"{date_column} = {event_date}", f"{date_column} = ({event_date} - INTERVAL '{interval}')::date"
     days = time_intent.window_days
     anchor = "end_date"
-    if time_intent.calendar_year:
+    if time_intent.calendar_month:
+        month = time_intent.calendar_month
+        year = time_intent.calendar_year or (
+            f"EXTRACT(YEAR FROM end_date)::int - CASE WHEN EXTRACT(MONTH FROM end_date) < {month} THEN 1 ELSE 0 END"
+        )
+        anchor = f"make_date({year}, {month}, 1)"
+    elif time_intent.calendar_year:
         month = 1 + 3 * ((time_intent.calendar_quarter or 1) - 1)
         anchor = f"make_date({time_intent.calendar_year}, {month}, 1)"
-    elif time_intent.calendar_month:
-        month = time_intent.calendar_month
-        year = f"EXTRACT(YEAR FROM end_date)::int - CASE WHEN EXTRACT(MONTH FROM end_date) < {month} THEN 1 ELSE 0 END"
-        anchor = f"make_date({year}, {month}, 1)"
     elif time_intent.period_offset:
         unit = "3 months" if time_intent.calendar_period == "quarter" else f"{abs(time_intent.period_offset)} {time_intent.calendar_period}"
         anchor = f"end_date - INTERVAL '{unit}'"
