@@ -68,18 +68,35 @@ def test_explicit_month_comparison_keeps_the_requested_year():
     assert "make_date(2026, 5, 1) - INTERVAL '1 year'" in plan.candidate_sql
 
 
-@pytest.mark.parametrize("question", ["那 2025 年 12 月份呢？", "那 2025 年 十二 月份呢？"])
-def test_explicit_month_followup_replaces_period_and_retains_scope(question):
-    previous = "2026年第三季度华东各渠道订单量"
+@pytest.mark.parametrize(
+    ("previous_period", "question", "year", "month"),
+    [
+        ("2026年第三季度", "那 2025 年 12 月份呢？", 2025, 12),
+        ("2026年第三季度", "那 2025 年 十二 月份呢？", 2025, 12),
+        ("2025年第三季度", "那十一月呢？", 2025, 11),
+        ("2025年十月", "那 11 月呢？", 2025, 11),
+        ("2026年五月", "那六月呢？", 2026, 6),
+    ],
+)
+def test_month_followup_inherits_only_missing_year_and_retains_scope(previous_period, question, year, month):
+    previous = f"{previous_period}华东各渠道订单量"
     history = [{"question": previous, "query_spec": fallback_sql_plan(previous, "channel_analysis").query_spec}]
     plan = fallback_sql_plan(question, "channel_analysis", inherited_query_spec(question, history))
 
     assert not plan.needs_clarification
-    assert plan.query_spec["time_range"] == "2025年12月"
+    assert plan.query_spec["time_range"] == f"{year}年{month}月"
     assert plan.query_spec["metrics"] == ("orders",)
     assert plan.query_spec["dimensions"] == ("channel",)
     assert "r.area = '华东'" in plan.candidate_sql
-    assert "make_date(2025, 12, 1)" in plan.candidate_sql
+    assert f"make_date({year}, {month}, 1)" in plan.candidate_sql
+
+
+def test_month_followup_without_known_year_uses_latest_occurrence():
+    previous = fallback_sql_plan("近30天销售额", "sales_overview").query_spec
+    plan = fallback_sql_plan("那十一月呢？", "sales_overview", previous)
+
+    assert plan.query_spec["time_range"] == "11月"
+    assert plan.candidate_sql == fallback_sql_plan("十一月销售额", "sales_overview").candidate_sql
 
 
 def test_explicit_month_uses_postgres_calendar_boundaries_and_reports_empty_month():
@@ -103,10 +120,15 @@ def test_explicit_month_uses_postgres_calendar_boundaries_and_reports_empty_mont
             assert not plan.needs_clarification
             assert connection.execute(plan.candidate_sql).fetchall() == [(30,)]
 
-        question = "2025年5月销售额"
-        plan = fallback_sql_plan(question, "sales_overview")
-        assert not plan.needs_clarification
-        rows = connection.execute(plan.candidate_sql).fetchall()
-        assert rows == []
-        answer = build_fallback_analysis(question, "sales_overview", rows, "zh", plan.query_spec)
-        assert "2025年5月" in answer and "没有" in answer
+        previous = fallback_sql_plan("2025年四月销售额", "sales_overview").query_spec
+        for question, context in (
+            ("2025年5月销售额", None),
+            ("那五月呢？", previous),
+            ("那五月销售额呢？", previous),
+        ):
+            plan = fallback_sql_plan(question, "sales_overview", context)
+            assert not plan.needs_clarification
+            rows = connection.execute(plan.candidate_sql).fetchall()
+            assert rows == []
+            answer = build_fallback_analysis(question, "sales_overview", rows, "zh", plan.query_spec)
+            assert "2025年5月" in answer and "没有" in answer

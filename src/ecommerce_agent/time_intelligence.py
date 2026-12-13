@@ -142,7 +142,9 @@ def time_scope_issue(question: str) -> str | None:
     return "quarter_year" if quarter and not _quarter_year(quarter) else None
 
 
-def parse_time_intent(question: str, *, inherited_quarter_year: int | None = None) -> TimeIntent:
+def parse_time_intent(
+    question: str, *, inherited_quarter_year: int | None = None, inherited_month_year: int | None = None
+) -> TimeIntent:
     english_text = " ".join(question.lower().split())
     english_date = _ENGLISH_DATE.search(english_text)
     if english_date:
@@ -169,6 +171,8 @@ def parse_time_intent(question: str, *, inherited_quarter_year: int | None = Non
         calendar_month = int(month) if month.isdecimal() else _CHINESE_MONTHS.index(month) + 1
         if month_match["year"]:
             calendar_year = int(month_match["year"])
+        elif calendar_year is None:
+            calendar_year = inherited_month_year
     explicit = True
     calendar_period: str | None = None
     period_offset = 0
