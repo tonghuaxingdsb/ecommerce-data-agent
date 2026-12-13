@@ -49,7 +49,9 @@ def is_usable_analysis(text: str, language: str) -> bool:
 def build_chinese_analysis(
     question: str, intent: str, rows: list[dict[str, Any]], query_spec: dict[str, Any] | None = None
 ) -> str:
-    spec = build_query_spec(question, query_spec, inherited=query_spec if is_time_only_question(question) else None)
+    # A month follow-up can repeat the metric while omitting the year resolved by the plan.
+    reuse_context = is_time_only_question(question) or parse_time_intent(question).calendar_month is not None
+    spec = build_query_spec(question, query_spec, inherited=query_spec if reuse_context else None)
     if not rows:
         if campaign_match(spec.time_range or ""):
             return f"现有数据在{spec.time_range}当天未返回符合查询条件的记录。"
