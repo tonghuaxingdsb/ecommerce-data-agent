@@ -11,7 +11,28 @@ from ecommerce_agent.text_to_sql import fallback_sql_plan, parse_sql_plan
 from ecommerce_agent.time_intelligence import parse_time_intent
 
 
-@pytest.mark.parametrize("question", ["2026年5月销售额", "2026年5月份销售额", "2026 年 5 月销售额", "2026年05月销售额"])
+@pytest.mark.parametrize(
+    ("name", "label"),
+    [
+        ("一月", "1月"), ("二月", "2月"), ("三月", "3月"), ("四月", "4月"),
+        ("五月", "5月"), ("六月", "6月"), ("七月", "7月"), ("八月", "8月"),
+        ("九月", "9月"), ("十月", "10月"), ("十一月", "11月"), ("十二月", "12月"),
+        ("五月份", "5月"), ("2026年十一月", "2026年11月"),
+    ],
+)
+def test_chinese_month_names_match_numeric_months(name, label):
+    plan = fallback_sql_plan(f"{name}销售额", "sales_overview")
+    numeric = fallback_sql_plan(f"{label}销售额", "sales_overview")
+
+    assert not plan.needs_clarification
+    assert plan.query_spec["time_range"] == label
+    assert plan.candidate_sql == numeric.candidate_sql
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["2026年5月销售额", "2026年5月份销售额", "2026 年 5 月销售额", "2026年05月销售额", "2026年五月份销售额"],
+)
 def test_explicit_year_month_overrides_a_year_only_model_plan(question):
     period = parse_time_intent(question)
     assert (period.calendar_year, period.calendar_month, period.calendar_period) == (2026, 5, "month")
@@ -30,6 +51,7 @@ def test_explicit_year_month_overrides_a_year_only_model_plan(question):
     [
         "2026年0月销售额", "2026年13月销售额", "12026年5月销售额",
         "2026年5月和6月销售额", "2026年5月和上个月销售额", "2026年5月份至6月份销售额",
+        "十三月销售额", "五月三日销售额", "五月和6月销售额", "近三个月销售额", "近两个月销售额",
     ],
 )
 def test_invalid_or_conflicting_year_month_requires_clarification(question):
@@ -46,10 +68,10 @@ def test_explicit_month_comparison_keeps_the_requested_year():
     assert "make_date(2026, 5, 1) - INTERVAL '1 year'" in plan.candidate_sql
 
 
-def test_explicit_month_followup_replaces_period_and_retains_scope():
+@pytest.mark.parametrize("question", ["那 2025 年 12 月份呢？", "那 2025 年 十二 月份呢？"])
+def test_explicit_month_followup_replaces_period_and_retains_scope(question):
     previous = "2026年第三季度华东各渠道订单量"
     history = [{"question": previous, "query_spec": fallback_sql_plan(previous, "channel_analysis").query_spec}]
-    question = "那 2025 年 12 月份呢？"
     plan = fallback_sql_plan(question, "channel_analysis", inherited_query_spec(question, history))
 
     assert not plan.needs_clarification
@@ -76,7 +98,7 @@ def test_explicit_month_uses_postgres_calendar_boundaries_and_reports_empty_mont
                 ('2026-05-31', 'refunded', 30),
                 ('2026-06-01', 'paid', 40)
         """)
-        for question in ("2026年5月销售额", "5月销售额"):
+        for question in ("2026年5月销售额", "5月销售额", "五月份销售额", "2026年五月份销售额"):
             plan = fallback_sql_plan(question, "sales_overview")
             assert not plan.needs_clarification
             assert connection.execute(plan.candidate_sql).fetchall() == [(30,)]

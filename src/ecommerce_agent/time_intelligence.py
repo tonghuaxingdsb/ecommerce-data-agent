@@ -60,8 +60,10 @@ _ENGLISH_RELATIVE = {
     "last quarter": "上季度",
 }
 _ROLLING_DAYS_PATTERN = re.compile(r"(?:近|最近)\s*(\d+)\s*(?:天|日)")
+_CHINESE_MONTHS = ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二")
 _NUMBERED_MONTH = re.compile(
-    r"(?<!\d)(?:(?P<year>[1-9]\d{3})\s*年\s*)?(?P<month>0?[1-9]|1[0-2])\s*月"
+    r"(?<![\d零〇一二三四五六七八九十百两])(?:(?P<year>[1-9]\d{3})\s*年\s*)?"
+    rf"(?P<month>0?[1-9]|1[0-2]|{'|'.join(_CHINESE_MONTHS)})\s*月"
     r"(?!\s*份?\s*(?:[0-9０-９一二三四五六七八九十]|底|初|至|到))份?"
 )
 _OTHER_MONTH_SCOPE = re.compile(
@@ -77,7 +79,7 @@ _ENGLISH_DATE = re.compile(
 )
 _UNSUPPORTED_DATE = re.compile(
     r"(?<!\d)\d{4}[-/.]\d{1,2}|[0-9０-９一二三四五六七八九十]+\s*月"
-    r"|(?:近|最近|过去|未来|接下来)\s*[0-9０-９一二三四五六七八九十]+\s*(?:个?月|周|年|天|日)"
+    r"|(?:近|最近|过去|未来|接下来)\s*[0-9０-９一二三四五六七八九十两]+\s*(?:个?月|周|年|天|日)"
     r"|(?:大前年|前年|明年|前天|明天|上半年|下半年|上个月底|月初|月底|上上周|上上个月)"
     r"|\b(?:last|past|next|previous|this|current)\s+(?:(?:\d+|[a-z]+)\s+)?(?:days?|weeks?|months?|quarters?|years?)\b"
     r"|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
@@ -161,9 +163,12 @@ def parse_time_intent(question: str, *, inherited_quarter_year: int | None = Non
     else:
         calendar_year = explicit_calendar_year(question)
     month_match = None if _OTHER_MONTH_SCOPE.search(question) else _NUMBERED_MONTH.search(question)
-    calendar_month = int(month_match["month"]) if month_match else None
-    if month_match and month_match["year"]:
-        calendar_year = int(month_match["year"])
+    calendar_month = None
+    if month_match:
+        month = month_match["month"]
+        calendar_month = int(month) if month.isdecimal() else _CHINESE_MONTHS.index(month) + 1
+        if month_match["year"]:
+            calendar_year = int(month_match["year"])
     explicit = True
     calendar_period: str | None = None
     period_offset = 0
