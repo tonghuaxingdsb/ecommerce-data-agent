@@ -160,7 +160,9 @@ def build_chinese_analysis(
         metric_column = METRIC_RESULT_COLUMNS[primary_metric]
         dimension_column = DIMENSION_RESULT_COLUMNS[primary_dimension]
         if first.get(dimension_column) is not None and _finite_number(first.get(metric_column)) is not None:
-            if primary_dimension == "vip_level" and primary_metric in USER_METRICS and "分布" in question:
+            if spec.dimensions == ("vip_level",) and primary_metric in USER_METRICS and (
+                "分布" in question or (primary_metric == "users" and spec.limit is None)
+            ):
                 distribution = "、".join(
                     f"{row[dimension_column]} {format_int(row[metric_column])} 人" for row in rows
                 )
@@ -182,11 +184,13 @@ def build_chinese_analysis(
         if metric_column in first:
             if _finite_number(first[metric_column]) is None:
                 return f"{spec.time_range or '当前统计周期'}没有可用的{SUPPORTED_METRICS[primary_metric]}数据。"
-            return (
+            summary = (
                 f"{spec.time_range or '当前统计周期'}的{SUPPORTED_METRICS[primary_metric]}为 "
                 f"{format_metric_value(primary_metric, first.get(metric_column))}。"
-                "可以继续按商品、渠道、地区或日期拆分查看贡献。"
             )
+            if primary_metric in USER_METRICS:
+                return summary
+            return summary + "可以继续按商品、渠道、地区或日期拆分查看贡献。"
 
     if intent == "channel_analysis":
         top = first
