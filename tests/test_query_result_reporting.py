@@ -69,6 +69,17 @@ def test_refund_chart_title_matches_sql_status(question):
             "GMV was CNY 2,803,244.17 for channel Search. The results table includes 2 groups.",
         ),
         ("how many orders last week", [{"orders": 3230, "gmv": None}], "Order count was 3,230."),
+        ("new users in the last 30 days", [{"registered_users": 641}], "New registration count was 641."),
+        (
+            "users by membership tier",
+            [
+                {"vip_level": "普通", "users": 12327},
+                {"vip_level": "银卡", "users": 4654},
+                {"vip_level": "金卡", "users": 2418},
+                {"vip_level": "黑金", "users": 601},
+            ],
+            "User count by membership tier: Standard 12,327, Silver 4,654, Gold 2,418, Black Gold 601.",
+        ),
         ("last year GMV", [{"gmv": None}], "The query returned no usable metric values for the selected scope."),
     ],
 )

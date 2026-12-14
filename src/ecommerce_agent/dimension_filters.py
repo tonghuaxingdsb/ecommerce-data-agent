@@ -61,6 +61,8 @@ ENGLISH_GROUPS = {
     "products": "product",
     "sku": "product",
     "skus": "product",
+    "membership tier": "vip_level",
+    "membership tiers": "vip_level",
     "membership level": "vip_level",
     "membership levels": "vip_level",
     "vip level": "vip_level",

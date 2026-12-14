@@ -58,6 +58,8 @@ ENGLISH_METRIC = re.compile(
     r"(?P<units>units?(?:\s+sold)?)|"
     r"(?P<refunded_orders>refunded\s+orders?)|"
     r"(?P<orders>number\s+of\s+orders|orders|order\s+(?:count|volume))|"
+    r"(?P<registered_users>(?:new|registered)\s+(?:users?|customers?)(?:\s+count)?)|"
+    r"(?P<users>(?:user|customer)\s+count|users|customers)|"
     r"(?P<gmv>gmv|revenue|sales|gross\s+merchandise\s+value)"
     r")\b",
     re.IGNORECASE | re.ASCII,
@@ -76,7 +78,8 @@ _ENGLISH_SENSITIVE_ACTIONS = re.compile(
     r"|\b(?:export|show|list|provide)\b.*\b(?:phone numbers?|e-?mails?|passwords?)\b",
 )
 _ENGLISH_UNSUPPORTED_DATA_TERMS = re.compile(
-    r"\b(?:refund rates?|return rates?|retention rates?|churn(?: rates?)?|advertising|roi|roas|net sales)\b",
+    r"\b(?:refund rates?|return rates?|retention rates?|churn(?: rates?)?|advertising|roi|roas|net sales"
+    r"|(?:active|inactive|paying|returning) (?:users?|customers?))\b",
 )
 _INVENTORY_REPLENISHMENT = re.compile(
     r"补(?:充)?(?:多少件?|几件)库存|库存(?:应该|应|要|需要|需|还要|还需)?补(?:充)?(?:多少|几件)"

@@ -130,7 +130,7 @@ _INVENTORY_SCOPE = re.compile(
     r"|(?:各(?:个)?|每(?:个)?|按|分|逐)\s*"
     r"(?:省(?!钱|时|力)|市(?!场|价|售)|县|区(?!间|分)|店|铺|商家|站点|国家)"
 )
-_ENGLISH_GROUP_WORDS = r"[a-z]+(?:\s+levels?)?"
+_ENGLISH_GROUP_WORDS = r"[a-z]+(?:\s+(?:levels?|tiers?))?"
 _ENGLISH_GROUP_SEPARATOR = r"\s*,\s*(?:and\s+)?|\s+and\s+"
 _ENGLISH_GROUP_LIST = rf"{_ENGLISH_GROUP_WORDS}(?:(?:{_ENGLISH_GROUP_SEPARATOR}){_ENGLISH_GROUP_WORDS})*"
 _ENGLISH_GROUP = re.compile(rf"\bby\s+({_ENGLISH_GROUP_LIST})", re.IGNORECASE)
@@ -1080,10 +1080,10 @@ def _detect_metrics(question: str) -> tuple[tuple[str, ...], str | None]:
     )
     if refund_count:
         metrics = ("refunded_orders", *(metric for metric in metrics if metric != "orders"))
-    if registrations:
+    if registrations or "registered_users" in english_metrics:
         metrics = ("registered_users", *metrics)
-    elif distribution and not metrics:
-        metrics = ("users",)
+    if "users" in english_metrics or (distribution and not metrics):
+        metrics = (*metrics, "users")
     if not metrics and any(marker in text for marker in _SELL_THROUGH_RANKING):
         metrics = ("units",)
     return metrics, None

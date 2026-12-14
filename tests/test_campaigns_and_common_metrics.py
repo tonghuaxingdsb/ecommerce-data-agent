@@ -38,6 +38,18 @@ def test_ambiguous_campaign_requires_a_named_event():
         ("哪个商品卖得最差？", "SELECT p.product_name, SUM(o.quantity) AS units FROM fact_orders o JOIN dim_product p USING (product_id) WHERE o.status = 'paid' GROUP BY 1 ORDER BY units LIMIT 1", ["product_name", "units"]),
         ("退款订单有多少？", "SELECT COUNT(DISTINCT order_id) FROM fact_orders WHERE status = 'refunded'", ["refunded_orders"]),
         ("会员等级分布如何？", "SELECT vip_level, COUNT(DISTINCT user_id) FROM dim_user GROUP BY 1 ORDER BY 2 DESC", ["vip_level", "users"]),
+        (
+            "users by membership tier",
+            "SELECT vip_level, COUNT(DISTINCT user_id) FROM dim_user GROUP BY vip_level",
+            ["vip_level", "users"],
+        ),
+        (
+            "new users last month",
+            "WITH bounds AS (SELECT date_trunc('month', MAX(order_date)) AS month FROM fact_orders) "
+            "SELECT COUNT(DISTINCT user_id) FROM dim_user CROSS JOIN bounds "
+            "WHERE register_date >= month - INTERVAL '1 month' AND register_date < month",
+            ["registered_users"],
+        ),
         ("本月新增用户有多少？", "WITH bounds AS (SELECT date_trunc('month', MAX(order_date)) AS month FROM fact_orders) SELECT COUNT(DISTINCT user_id) FROM dim_user CROSS JOIN bounds WHERE register_date >= month AND register_date < month + INTERVAL '1 month'", ["registered_users"]),
     ],
 )
