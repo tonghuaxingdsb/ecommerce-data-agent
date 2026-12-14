@@ -4,7 +4,12 @@ import re
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Iterable
 
-from ecommerce_agent.capabilities import ENGLISH_METRIC, english_metric_or_group_follow_up, match_capability
+from ecommerce_agent.capabilities import (
+    CHINESE_USER_COUNT,
+    ENGLISH_METRIC,
+    english_metric_or_group_follow_up,
+    match_capability,
+)
 from ecommerce_agent.dimension_filters import (
     DIMENSION_FILTER_COLUMNS,
     DIMENSION_FILTER_JOINS,
@@ -1072,7 +1077,7 @@ def _detect_metrics(question: str) -> tuple[tuple[str, ...], str | None]:
     refund_count = "refunded_orders" in english_metrics or bool(
         re.search(r"退款(?:的)?订单|订单退款|退款(?:单量|单数|有多少|多少单)", text)
     )
-    registrations = bool(re.search(r"新增(?:的)?(?:注册)?用户|新注册(?:的)?用户|注册用户|新客(?:数|量)", text))
+    registrations = re.search(r"(?:新增的?(?:注册)?|新?注册的?)(?:了?多少[个名位]?)?用户|新客(?:数|量)", text)
     distribution = ("会员等级" in text or "vip等级" in text) and "分布" in text
     metrics = tuple(
         metric for metric, aliases in _QUESTION_METRIC_ALIASES.items()
@@ -1082,7 +1087,8 @@ def _detect_metrics(question: str) -> tuple[tuple[str, ...], str | None]:
         metrics = ("refunded_orders", *(metric for metric in metrics if metric != "orders"))
     if registrations or "registered_users" in english_metrics:
         metrics = ("registered_users", *metrics)
-    if "users" in english_metrics or (distribution and not metrics):
+    user_count = CHINESE_USER_COUNT.search(text) and not registrations and "repurchase_rate" not in metrics
+    if "users" in english_metrics or user_count or (distribution and not metrics):
         metrics = (*metrics, "users")
     if not metrics and any(marker in text for marker in _SELL_THROUGH_RANKING):
         metrics = ("units",)

@@ -51,6 +51,8 @@ _UNSUPPORTED_DATA_TERMS = (
     "留存率", "流失", "签收", "物流", "竞品", "曝光", "点击率", "访客", "独立访客", "页面浏览量", "获客成本",
 )
 
+CHINESE_USER_COUNT = re.compile(r"用户(?:数(?!据)|量|人数|总数)|多少[个名位]?用户")
+
 ENGLISH_METRIC = re.compile(
     r"\b(?:"
     r"(?P<repurchase_rate>repurchase(?:\s+rates?)?)|"
@@ -147,7 +149,12 @@ def match_capability(question: str, *, has_query_context: bool = False) -> Capab
 
     conversion = "转化" in text or re.search(r"\bconversion\s+rates?\b", words)
     profit = "毛利" in text or "利润" in text or re.search(r"\b(?:profits?|gross margins?)\b", words)
-    if conversion or profit or _ENGLISH_UNSUPPORTED_DATA_TERMS.search(words) or any(
+    unsupported_user_count = (
+        CHINESE_USER_COUNT.search(text)
+        and "复购" not in text
+        and re.search(r"活跃|付费|支付|下单|购买|消费|回流|退款|退货", text)
+    )
+    if conversion or profit or unsupported_user_count or _ENGLISH_UNSUPPORTED_DATA_TERMS.search(words) or any(
         token in text for token in _UNSUPPORTED_DATA_TERMS
     ):
         if conversion:

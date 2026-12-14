@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from threading import Lock
 from typing import Any, Iterable
 
-from ecommerce_agent.capabilities import english_metric_or_group_follow_up, requires_fresh_context
+from ecommerce_agent.capabilities import CHINESE_USER_COUNT, english_metric_or_group_follow_up, requires_fresh_context
 from ecommerce_agent.dimension_filters import english_filter_follow_up
 from ecommerce_agent.time_intelligence import is_time_only_question
 
@@ -100,7 +100,7 @@ def _has_follow_up_marker(question: str) -> bool:
     if any(marker in text for marker in discourse_markers):
         return True
     explicit_metrics = ("销售额", "gmv", "成交额", "金额", "订单量", "订单数", "销量", "件数", "客单价", "复购率", "复购", "转化率", "利润", "毛利", "新增用户", "注册用户", "退款订单", "会员等级分布", "卖得最差", "卖得最少", "卖得最好", "卖得最多")
-    if any(metric in text for metric in explicit_metrics):
+    if CHINESE_USER_COUNT.search(text) or any(metric in text for metric in explicit_metrics):
         return False
     dimensions = ("商品", "货品", "sku", "类目", "品类", "渠道", "地区", "区域", "大区", "会员等级")
     ranking_or_breakdown = ("top", "最高", "最低", "排名", "排行", "哪些", "什么", "哪个", "分别", "按", "换成", "改成", "看看")
@@ -111,7 +111,11 @@ def is_ambiguous_metric_question(question: str) -> bool:
     text = question.lower().replace(" ", "")
     vague = ("卖得怎么样", "卖得好不好", "表现怎么样", "情况怎么样", "经营得怎么样")
     explicit_metric = ("销售额", "gmv", "订单", "销量", "客单价", "复购", "库存", "转化", "金额")
-    return any(token in text for token in vague) and not any(token in text for token in explicit_metric)
+    return (
+        any(token in text for token in vague)
+        and not CHINESE_USER_COUNT.search(text)
+        and not any(token in text for token in explicit_metric)
+    )
 
 
 class ConversationStore:
