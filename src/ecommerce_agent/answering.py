@@ -388,6 +388,16 @@ def build_english_analysis(
     group_columns = [column for column in _ENGLISH_GROUPS if column in first]
     trend = group_columns in (["order_date"], ["order_month"])
     primary_metric = next((column for column in _ENGLISH_METRICS if _finite_number(first.get(column)) is not None), None)
+    if group_columns == ["vip_level"] and primary_metric in USER_METRICS and len(rows) > 1:
+        tiers = ENGLISH_DIMENSION_VALUES["vip_level"]
+        counts = [
+            f"{tiers.get(row['vip_level'], row['vip_level'])} {value:,.0f}"
+            for row in rows
+            if (value := _finite_number(row.get(primary_metric))) is not None
+        ]
+        if len(counts) == len(rows):
+            period_label = f" in {quarter}" if quarter else ""
+            return f"{_ENGLISH_METRICS[primary_metric][0]} by membership tier{period_label}: {', '.join(counts)}."
     if trend and primary_metric and len(rows) > 1:
         numeric_rows = (row for row in rows if _finite_number(row.get(primary_metric)) is not None)
         first = max(numeric_rows, key=lambda row: _finite_number(row[primary_metric]))

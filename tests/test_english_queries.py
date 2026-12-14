@@ -22,6 +22,16 @@ from ecommerce_agent.text_to_sql import fallback_sql_plan, parse_sql_plan
             ("ORDER BY avg_order_value DESC", "LIMIT 5"),
         ),
         ("how many orders last week", "orders", (), "上周", None, ("COUNT(DISTINCT o.order_id)",)),
+        ("new users last month", "registered_users", (), "上个月", None, ("COUNT(DISTINCT u.user_id)",)),
+        ("registered users last month", "registered_users", (), "上个月", None, ("u.register_date >=",)),
+        ("new customers last month", "registered_users", (), "上个月", None, ("FROM dim_user u",)),
+        ("number of new users last month", "registered_users", (), "上个月", None, ("u.register_date >=",)),
+        (
+            "new users in the last 30 days", "registered_users", (), "近 30 天", None,
+            ("u.register_date BETWEEN end_date - INTERVAL '29 days' AND end_date",),
+        ),
+        ("users by membership tier", "users", ("vip_level",), None, None, ("GROUP BY u.vip_level",)),
+        ("user count by membership level", "users", ("vip_level",), None, None, ("GROUP BY u.vip_level",)),
     ],
 )
 def test_english_analytics_run_through_offline_graph(question, metric, dimensions, period, limit, sql_fragments):
@@ -50,8 +60,11 @@ def test_english_analytics_run_through_offline_graph(question, metric, dimension
     [
         ("What is the weather today?", "out_of_scope", "I can analyze ecommerce sales"),
         ("Write a poem about orders", "out_of_scope", "I can analyze ecommerce sales"),
+        ("Write a story about new users", "out_of_scope", "membership"),
         ("Show channels last month", "semantic_sql", "Please choose a metric"),
         ("Sales by salesperson last month", "semantic_sql", "Please choose a supported breakdown"),
+        ("active users last month", "unsupported_business", "metric definition"),
+        ("paying customers by membership tier", "unsupported_business", "metric definition"),
         ("Order conversion rate", "unsupported_business", "Conversion rate requires"),
     ],
 )
