@@ -32,6 +32,15 @@ from ecommerce_agent.text_to_sql import fallback_sql_plan, parse_sql_plan
         ),
         ("users by membership tier", "users", ("vip_level",), None, None, ("GROUP BY u.vip_level",)),
         ("user count by membership level", "users", ("vip_level",), None, None, ("GROUP BY u.vip_level",)),
+        ("members last month", "users", (), "上个月", None, ("u.register_date >=",)),
+        ("last month members", "users", (), "上个月", None, ("u.register_date >=",)),
+        ("member count", "users", (), None, None, ("COUNT(DISTINCT u.user_id)",)),
+        ("membership count", "users", (), None, None, ("FROM dim_user u",)),
+        ("number of members", "users", (), None, None, ("FROM dim_user u",)),
+        ("how many members are there", "users", (), None, None, ("COUNT(DISTINCT u.user_id)",)),
+        ("members by membership tier", "users", ("vip_level",), None, None, ("GROUP BY u.vip_level",)),
+        ("new members last month", "registered_users", (), "上个月", None, ("u.register_date >=",)),
+        ("registered members last month", "registered_users", (), "上个月", None, ("u.register_date >=",)),
     ],
 )
 def test_english_analytics_run_through_offline_graph(question, metric, dimensions, period, limit, sql_fragments):
@@ -65,6 +74,9 @@ def test_english_analytics_run_through_offline_graph(question, metric, dimension
         ("Sales by salesperson last month", "semantic_sql", "Please choose a supported breakdown"),
         ("active users last month", "unsupported_business", "metric definition"),
         ("paying customers by membership tier", "unsupported_business", "metric definition"),
+        ("active members last month", "unsupported_business", "metric definition"),
+        ("delete all members", "unsupported_business", "aggregate analysis"),
+        ("membership tier", "semantic_sql", "Please choose a metric"),
         ("Order conversion rate", "unsupported_business", "Conversion rate requires"),
     ],
 )
