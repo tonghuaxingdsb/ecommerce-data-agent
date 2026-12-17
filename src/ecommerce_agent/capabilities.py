@@ -62,8 +62,8 @@ ENGLISH_METRIC = re.compile(
     r"(?P<units>units?(?:\s+sold)?)|"
     r"(?P<refunded_orders>refunded\s+orders?)|"
     r"(?P<orders>number\s+of\s+orders|orders|order\s+(?:count|volume))|"
-    r"(?P<registered_users>(?:new|registered)\s+(?:users?|customers?)(?:\s+count)?)|"
-    r"(?P<users>(?:user|customer)\s+count|users|customers)|"
+    r"(?P<registered_users>(?:new|registered)\s+(?:(?:users?|customers?|members?)(?:\s+count)?|membership\s+count))|"
+    r"(?P<users>(?:user|customer|member|membership)\s+count|users|customers|members)|"
     r"(?P<gmv>gmv|revenue|sales|gross\s+merchandise\s+value)"
     r")\b",
     re.IGNORECASE | re.ASCII,
@@ -78,12 +78,12 @@ _ENGLISH_NON_ANALYTIC_ACTIONS = re.compile(
 )
 _ENGLISH_SENSITIVE_ACTIONS = re.compile(
     r"\b(?:drop|delete|update|insert|modify|remove)\s+(?:all\s+|the\s+)?"
-    r"(?:from|into|tables?|orders?|users?|customers?|products?|inventory)\b"
+    r"(?:from|into|tables?|orders?|users?|customers?|members?|membership|products?|inventory)\b"
     r"|\b(?:export|show|list|provide)\b.*\b(?:phone numbers?|e-?mails?|passwords?)\b",
 )
 _ENGLISH_UNSUPPORTED_DATA_TERMS = re.compile(
     r"\b(?:refund rates?|return rates?|retention rates?|churn(?: rates?)?|advertising|roi|roas|net sales"
-    r"|(?:active|inactive|paying|returning) (?:users?|customers?))\b",
+    r"|(?:active|inactive|paying|paid|returning) (?:users?|customers?|members?|membership))\b",
 )
 _INVENTORY_REPLENISHMENT = re.compile(
     r"补(?:充)?(?:多少件?|几件)库存|库存(?:应该|应|要|需要|需|还要|还需)?补(?:充)?(?:多少|几件)"

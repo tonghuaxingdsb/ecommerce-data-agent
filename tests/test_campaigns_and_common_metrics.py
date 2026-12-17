@@ -15,6 +15,7 @@ from ecommerce_agent.text_to_sql import fallback_sql_plan, parse_sql_plan
 
 
 DATABASE_URL = "postgresql://agent:agent@localhost:5432/ecommerce_agent"
+USERS_TOTAL_SQL = "SELECT COUNT(DISTINCT user_id) FROM dim_user"
 USERS_BY_TIER_SQL = "SELECT vip_level, COUNT(DISTINCT user_id) FROM dim_user GROUP BY vip_level"
 USERS_LAST_MONTH_SQL = (
     "WITH bounds AS (SELECT date_trunc('month', MAX(order_date)) AS month FROM fact_orders) "
@@ -103,7 +104,10 @@ def test_unspecified_or_qualified_users_do_not_default_to_all_users(question):
         ("会员等级分布如何？", USERS_BY_TIER_SQL, ["vip_level", "users"]),
         ("各会员等级用户数", USERS_BY_TIER_SQL, ["vip_level", "users"]),
         ("各会员等级会员数", USERS_BY_TIER_SQL, ["vip_level", "users"]),
-        ("会员总数是多少", "SELECT COUNT(DISTINCT user_id) FROM dim_user", ["users"]),
+        ("会员总数是多少", USERS_TOTAL_SQL, ["users"]),
+        ("member count", USERS_TOTAL_SQL, ["users"]),
+        ("members last month", USERS_LAST_MONTH_SQL, ["users"]),
+        ("members by membership tier", USERS_BY_TIER_SQL, ["vip_level", "users"]),
         ("users by membership tier", USERS_BY_TIER_SQL, ["vip_level", "users"]),
         ("new users last month", USERS_LAST_MONTH_SQL, ["registered_users"]),
         ("上个月用户数", USERS_LAST_MONTH_SQL, ["users"]),

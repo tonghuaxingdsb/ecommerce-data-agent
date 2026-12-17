@@ -148,6 +148,15 @@ _ENGLISH_SCOPE = re.compile(
     re.IGNORECASE,
 )
 _ENGLISH_TIME_SCOPE = re.compile(rf"(?:{_ENGLISH_TIME_REFERENCE})\b", re.IGNORECASE)
+# Consume time and count phrases without backtracking into them as tier names.
+_ENGLISH_MEMBER_TIER = re.compile(
+    rf"^\s*(?:(?:{_ENGLISH_TIME_REFERENCE})\s+)?+"
+    r"(?:(?:show(?:\s+me)?|count|list|what\s+is|what\s+about|how\s+about|and|switch\s+to|the|our|"
+    r"how\s+many|number\s+of|new|registered|total|all)\s+)*+"
+    r"(?!members?\b)(?P<tier>[\w-]+(?:\s+[\w-]+){0,2}?)"
+    r"(?=\s+(?:members\b|member(?:ship)?\s+count\b))",
+    re.IGNORECASE,
+)
 _ENGLISH_PAID_ORDER_SCOPE = re.compile(r"paid orders?")
 _ENGLISH_REFUNDED_ORDERS = re.compile(r"\brefunded\s+orders?\b", re.IGNORECASE)
 _ENGLISH_METRIC_SCOPE = (
@@ -220,6 +229,9 @@ def _extract_english_filters(question: str) -> tuple[dict[str, set[str]], list[t
             spans.append(match.span())
             unknown |= bool(_ENGLISH_REFUNDED_ORDERS.search(question))
             continue
+        if not field and scope in {"all members", "all vip members"}:
+            spans.append(match.span())
+            continue
         if not field and (
             _ENGLISH_TIME_SCOPE.match(scope)
             or ENGLISH_TOP_GROUP.fullmatch(scope)
@@ -241,6 +253,16 @@ def _extract_english_filters(question: str) -> tuple[dict[str, set[str]], list[t
             field, value = resolved
             values.setdefault(field, set()).add(value)
             spans.append(leading.span())
+        else:
+            unknown = True
+    # Only mask the tier in "how many Gold members". A scope like "for Gold members"
+    # already belongs to another metric (e.g. "how many orders for Gold members").
+    match = _ENGLISH_MEMBER_TIER.match(question)
+    if match and not any(start < match.end() and end > match.start("tier") for start, end in spans):
+        tier = _normalize_english_value(match["tier"])
+        if value := _ENGLISH_VALUES["vip_level"].get(tier):
+            values.setdefault("vip_level", set()).add(value)
+            spans.append(match.span("tier"))
         else:
             unknown = True
     return values, spans, unknown
