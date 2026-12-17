@@ -21,6 +21,11 @@ USERS_LAST_MONTH_SQL = (
     "SELECT COUNT(DISTINCT user_id) FROM dim_user CROSS JOIN bounds "
     "WHERE register_date >= month - INTERVAL '1 month' AND register_date < month"
 )
+USERS_LAST_30_DAYS_SQL = (
+    "WITH bounds AS (SELECT MAX(order_date) AS end_date FROM fact_orders) "
+    "SELECT COUNT(DISTINCT user_id) FROM dim_user CROSS JOIN bounds "
+    "WHERE register_date BETWEEN end_date - INTERVAL '29 days' AND end_date"
+)
 
 
 @pytest.mark.parametrize("question", ["双十一期间的销售额是多少？", "双11销售额是多少？"])
@@ -49,6 +54,15 @@ def test_ambiguous_campaign_requires_a_named_event():
         ("用户人数", "users", (), None),
         ("有多少用户", "users", (), None),
         ("用户总数", "users", (), None),
+        ("会员总数是多少", "users", (), None),
+        ("近 30 天会员数", "users", (), "近 30 天"),
+        ("各会员等级会员数", "users", ("vip_level",), None),
+        ("会员人数", "users", (), None),
+        ("会员总量", "users", (), None),
+        ("会员数量", "users", (), None),
+        ("有多少会员", "users", (), None),
+        ("新增会员数", "registered_users", (), None),
+        ("复购会员数", "repurchase_rate", (), None),
         ("近 30 天新增用户数", "registered_users", (), "近 30 天"),
         ("新增了多少用户？", "registered_users", (), None),
         ("复购用户数", "repurchase_rate", (), None),
@@ -67,7 +81,13 @@ def test_explicit_user_counts_by_region_start_a_new_query():
     assert not is_follow_up_question("按地区看用户数", history)
 
 
-@pytest.mark.parametrize("question", ["用户数据", "近 30 天活跃用户数", "上个月付费用户数", "多少用户退款？"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "用户数据", "近 30 天活跃用户数", "上个月付费用户数", "多少用户退款？",
+        "会员等级", "有多少个会员等级？", "会员数据", "付费会员数",
+    ],
+)
 def test_unspecified_or_qualified_users_do_not_default_to_all_users(question):
     plan = fallback_sql_plan(question, "general_analysis")
     assert plan.needs_clarification
@@ -82,16 +102,13 @@ def test_unspecified_or_qualified_users_do_not_default_to_all_users(question):
         ("退款订单有多少？", "SELECT COUNT(DISTINCT order_id) FROM fact_orders WHERE status = 'refunded'", ["refunded_orders"]),
         ("会员等级分布如何？", USERS_BY_TIER_SQL, ["vip_level", "users"]),
         ("各会员等级用户数", USERS_BY_TIER_SQL, ["vip_level", "users"]),
+        ("各会员等级会员数", USERS_BY_TIER_SQL, ["vip_level", "users"]),
+        ("会员总数是多少", "SELECT COUNT(DISTINCT user_id) FROM dim_user", ["users"]),
         ("users by membership tier", USERS_BY_TIER_SQL, ["vip_level", "users"]),
         ("new users last month", USERS_LAST_MONTH_SQL, ["registered_users"]),
         ("上个月用户数", USERS_LAST_MONTH_SQL, ["users"]),
-        (
-            "近 30 天用户数",
-            "WITH bounds AS (SELECT MAX(order_date) AS end_date FROM fact_orders) "
-            "SELECT COUNT(DISTINCT user_id) FROM dim_user CROSS JOIN bounds "
-            "WHERE register_date BETWEEN end_date - INTERVAL '29 days' AND end_date",
-            ["users"],
-        ),
+        ("近 30 天用户数", USERS_LAST_30_DAYS_SQL, ["users"]),
+        ("近 30 天会员数", USERS_LAST_30_DAYS_SQL, ["users"]),
         ("本月新增用户有多少？", "WITH bounds AS (SELECT date_trunc('month', MAX(order_date)) AS month FROM fact_orders) SELECT COUNT(DISTINCT user_id) FROM dim_user CROSS JOIN bounds WHERE register_date >= month AND register_date < month + INTERVAL '1 month'", ["registered_users"]),
     ],
 )
@@ -115,7 +132,7 @@ def test_mock_agent_matches_database_for_campaign_and_common_metrics(question, r
         assert "最低" in result["answer"]
     else:
         assert set(actual) == set(expected)
-    if question == "各会员等级用户数":
+    if question in {"各会员等级用户数", "各会员等级会员数"}:
         for tier, count in expected:
             assert f"{tier} {count:,} 人" in result["answer"]
 

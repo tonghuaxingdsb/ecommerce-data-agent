@@ -1077,7 +1077,9 @@ def _detect_metrics(question: str) -> tuple[tuple[str, ...], str | None]:
     refund_count = "refunded_orders" in english_metrics or bool(
         re.search(r"退款(?:的)?订单|订单退款|退款(?:单量|单数|有多少|多少单)", text)
     )
-    registrations = re.search(r"(?:新增的?(?:注册)?|新?注册的?)(?:了?多少[个名位]?)?用户|新客(?:数|量)", text)
+    registrations = re.search(
+        r"(?:新增的?(?:注册)?|新?注册的?)(?:了?多少[个名位]?)?(?:用户|会员(?!等级))|新客(?:数|量)", text
+    )
     distribution = ("会员等级" in text or "vip等级" in text) and "分布" in text
     metrics = tuple(
         metric for metric, aliases in _QUESTION_METRIC_ALIASES.items()

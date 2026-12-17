@@ -51,7 +51,9 @@ _UNSUPPORTED_DATA_TERMS = (
     "留存率", "流失", "签收", "物流", "竞品", "曝光", "点击率", "访客", "独立访客", "页面浏览量", "获客成本",
 )
 
-CHINESE_USER_COUNT = re.compile(r"用户(?:数(?!据)|量|人数|总数)|多少[个名位]?用户")
+CHINESE_USER_COUNT = re.compile(
+    r"(?:用户|会员)(?:数(?!据)|量|人数|总数|总量)|多少[个名位]?(?:用户|会员(?!等级))"
+)
 
 ENGLISH_METRIC = re.compile(
     r"\b(?:"
