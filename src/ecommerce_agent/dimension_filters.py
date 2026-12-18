@@ -167,8 +167,11 @@ _ENGLISH_METRIC_SCOPE = (
     r"|(?:refunded\s+)?orders?|units?(?:\s+sold)?|repurchase rates?"
 )
 _ENGLISH_ORDER_METRIC = re.compile(rf"\b(?:{_ENGLISH_METRIC_SCOPE})\b", re.IGNORECASE)
+_ALL_MEMBER_SCOPES = {"members", "all members", "all vip members"}
 _ENGLISH_LEADING_VALUE = re.compile(
-    rf"^(?:the\s+)?(?P<scope>[\w'-]+(?:\s+[\w'-]+){{0,3}}?\s+(?:{_ENGLISH_FIELD}))\b"
+    rf"^\s*(?:(?:{_ENGLISH_TIME_REFERENCE})\s+)?"
+    r"(?:(?:show(?:\s+me)?|what\s+(?:is|are))\s+)?(?:(?:the|our)\s+)?"
+    rf"(?P<scope>members|[\w'-]+(?:\s+[\w'-]+){{0,3}}?\s+(?:{_ENGLISH_FIELD}))\b"
     rf"(?=(?:['’]s?)?\s+(?:{_ENGLISH_METRIC_SCOPE})\b)",
     re.IGNORECASE,
 )
@@ -238,7 +241,7 @@ def _extract_english_filters(question: str) -> tuple[dict[str, set[str]], list[t
             spans.append(match.span())
             unknown |= bool(_ENGLISH_REFUNDED_ORDERS.search(question))
             continue
-        if not field and scope in {"members", "all members", "all vip members"}:
+        if not field and scope in _ALL_MEMBER_SCOPES:
             spans.append(match.span())
             continue
         if not field and (
@@ -258,7 +261,10 @@ def _extract_english_filters(question: str) -> tuple[dict[str, set[str]], list[t
     if (leading := _ENGLISH_LEADING_VALUE.match(question)) and not re.search(
         r"\b(?:by|of|for|in|among)\b", leading["scope"], re.IGNORECASE
     ):
-        if resolved := _resolve_english_filter(_normalize_english_value(leading["scope"])):
+        scope = _normalize_english_value(leading["scope"])
+        if scope in _ALL_MEMBER_SCOPES:
+            spans.append(leading.span())
+        elif resolved := _resolve_english_filter(scope):
             field, value = resolved
             values.setdefault(field, set()).add(value)
             spans.append(leading.span())

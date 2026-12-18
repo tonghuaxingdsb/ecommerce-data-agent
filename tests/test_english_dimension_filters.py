@@ -148,6 +148,16 @@ def test_grouping_and_time_are_not_english_filter_values(question, dimensions, p
         ("revenue from members last month", "gmv", (), None, "SUM(o.amount) AS gmv"),
         ("revenue of members last month", "gmv", (), None, "SUM(o.amount) AS gmv"),
         ("sales to members last month", "gmv", (), None, "SUM(o.amount) AS gmv"),
+        ("members' revenue last month", "gmv", (), None, "SUM(o.amount) AS gmv"),
+        ("members’ orders last month", "orders", (), None, "COUNT(DISTINCT o.order_id) AS orders"),
+        ("members revenue last month", "gmv", (), None, "SUM(o.amount) AS gmv"),
+        ("members sales last month", "gmv", (), None, "SUM(o.amount) AS gmv"),
+        ("last month all members’ orders", "orders", (), None, "COUNT(DISTINCT o.order_id) AS orders"),
+        ("show me Gold members' revenue last month", "gmv", (), None, "u.vip_level = '金卡'"),
+        (
+            "members average order value last month", "avg_order_value", (), None,
+            "ROUND(SUM(o.amount) / NULLIF(COUNT(DISTINCT o.order_id), 0), 2) AS avg_order_value",
+        ),
         ("orders from gold members last month", "orders", (), None, "u.vip_level = '金卡'"),
         ("number of orders from Black Gold members last month", "orders", (), None, "u.vip_level = '黑金'"),
         (
@@ -183,6 +193,7 @@ def test_paid_order_and_ranked_phrases_keep_the_requested_metric_and_scope(
     ("question", "filters"),
     [
         ("number of members last month", ()),
+        ("members last month", ()),
         ("how many gold members last month", ({"field": "vip_level", "operator": "=", "value": "金卡"},)),
     ],
 )
@@ -195,8 +206,9 @@ def test_member_counts_keep_their_metric_and_scope(question, filters):
     assert plan.query_spec["filters"] == filters
 
 
-def test_explicit_member_count_is_not_discarded_when_asking_for_sales_too():
-    plan = fallback_sql_plan("sales and number of members last month", "sales_overview")
+@pytest.mark.parametrize("question", ["sales and number of members last month", "member count and revenue last month"])
+def test_explicit_member_count_is_not_discarded_when_asking_for_sales_too(question):
+    plan = fallback_sql_plan(question, "sales_overview")
 
     assert plan.needs_clarification
     assert set(plan.query_spec["metrics"]) == {"gmv", "users"}
