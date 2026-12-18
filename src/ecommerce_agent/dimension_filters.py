@@ -141,9 +141,12 @@ _ENGLISH_TIME_REFERENCE = (
     r"|today|yesterday|tomorrow|q[1-4]|january|february|march|april|may|june|july|august"
     r"|september|october|november|december|\d{4}"
 )
+_MEMBER_PREPOSITION = r"(?:from|of|to)(?=\s+(?:[\w-]+\s+){0,4}members\b)"
 _ENGLISH_SCOPE = re.compile(
-    rf"\b(?:(?:for|in|among)\s+(?:the\s+)?|(?P<label>{_ENGLISH_FIELD})\s*(?:[:=]|\bis\b)\s*)"
-    rf"(?P<scope>.+?)(?=\s+(?:{_ENGLISH_TIME_REFERENCE}|for|in|among|by|during|compared|versus|vs|"
+    rf"\b(?:(?:for|in|among|(?P<member_prep>{_MEMBER_PREPOSITION}))\s+(?:the\s+)?"
+    rf"|(?P<label>{_ENGLISH_FIELD})\s*(?:[:=]|\bis\b)\s*)"
+    rf"(?P<scope>.+?)(?=\s+(?:{_ENGLISH_TIME_REFERENCE}|for|in|among|{_MEMBER_PREPOSITION}|"
+    r"by|during|compared|versus|vs|"
     r"year[-\s]over[-\s]year|month[-\s]over[-\s]month)\b|[!?;\n]|$)",
     re.IGNORECASE,
 )
@@ -163,6 +166,7 @@ _ENGLISH_METRIC_SCOPE = (
     r"sales|revenue|gmv|gross merchandise value|aov|(?:average|avg)\s+order value"
     r"|(?:refunded\s+)?orders?|units?(?:\s+sold)?|repurchase rates?"
 )
+_ENGLISH_ORDER_METRIC = re.compile(rf"\b(?:{_ENGLISH_METRIC_SCOPE})\b", re.IGNORECASE)
 _ENGLISH_LEADING_VALUE = re.compile(
     rf"^(?:the\s+)?(?P<scope>[\w'-]+(?:\s+[\w'-]+){{0,3}}?\s+(?:{_ENGLISH_FIELD}))\b"
     rf"(?=(?:['’]s?)?\s+(?:{_ENGLISH_METRIC_SCOPE})\b)",
@@ -222,6 +226,11 @@ def _extract_english_filters(question: str) -> tuple[dict[str, set[str]], list[t
     spans = []
     unknown = False
     for match in _ENGLISH_SCOPE.finditer(question):
+        # In "sales and number of members", the count is a separate metric.
+        if match["member_prep"]:
+            prefix = question[:match.start()]
+            if not _ENGLISH_ORDER_METRIC.search(prefix) or re.search(r"\bnumber\s+$", prefix, re.IGNORECASE):
+                continue
         scope = _normalize_english_value(match["scope"])
         field = _english_filter_label(match["label"].lower()) if match["label"] else None
         if not field and _ENGLISH_PAID_ORDER_SCOPE.fullmatch(scope):
@@ -229,7 +238,7 @@ def _extract_english_filters(question: str) -> tuple[dict[str, set[str]], list[t
             spans.append(match.span())
             unknown |= bool(_ENGLISH_REFUNDED_ORDERS.search(question))
             continue
-        if not field and scope in {"all members", "all vip members"}:
+        if not field and scope in {"members", "all members", "all vip members"}:
             spans.append(match.span())
             continue
         if not field and (

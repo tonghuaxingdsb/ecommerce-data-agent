@@ -103,6 +103,7 @@ def test_english_aliases_and_typed_filter_phrases(question, predicate):
         "sales by channel for social media last month",
         "average order value for rose gold members last month",
         "average order value for premium members last month",
+        "orders from premium members last month",
         "how many premium members are there",
         "Rose Gold members",
         "Platinum member count",
@@ -143,6 +144,12 @@ def test_grouping_and_time_are_not_english_filter_values(question, dimensions, p
     [
         ("revenue for paid orders last month", "gmv", (), None, "SUM(o.amount) AS gmv"),
         ("sales for all members last month", "gmv", (), None, "SUM(o.amount) AS gmv"),
+        ("sales for members last month", "gmv", (), None, "SUM(o.amount) AS gmv"),
+        ("revenue from members last month", "gmv", (), None, "SUM(o.amount) AS gmv"),
+        ("revenue of members last month", "gmv", (), None, "SUM(o.amount) AS gmv"),
+        ("sales to members last month", "gmv", (), None, "SUM(o.amount) AS gmv"),
+        ("orders from gold members last month", "orders", (), None, "u.vip_level = '金卡'"),
+        ("number of orders from Black Gold members last month", "orders", (), None, "u.vip_level = '黑金'"),
         (
             "average order value for paid orders last month", "avg_order_value", (), None,
             "ROUND(SUM(o.amount) / NULLIF(COUNT(DISTINCT o.order_id), 0), 2) AS avg_order_value",
@@ -170,6 +177,30 @@ def test_paid_order_and_ranked_phrases_keep_the_requested_metric_and_scope(
     assert result["query_spec"]["time_range"] == "上个月"
     assert result["query_spec"]["limit"] == limit
     assert result["row_count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("question", "filters"),
+    [
+        ("number of members last month", ()),
+        ("how many gold members last month", ({"field": "vip_level", "operator": "=", "value": "金卡"},)),
+    ],
+)
+def test_member_counts_keep_their_metric_and_scope(question, filters):
+    plan = fallback_sql_plan(question, "user_analysis")
+
+    assert not plan.needs_clarification
+    assert plan.query_spec["metrics"] == ("users",)
+    assert plan.query_spec["time_range"] == "上个月"
+    assert plan.query_spec["filters"] == filters
+
+
+def test_explicit_member_count_is_not_discarded_when_asking_for_sales_too():
+    plan = fallback_sql_plan("sales and number of members last month", "sales_overview")
+
+    assert plan.needs_clarification
+    assert set(plan.query_spec["metrics"]) == {"gmv", "users"}
+    assert not plan.candidate_sql
 
 
 @pytest.mark.parametrize(
