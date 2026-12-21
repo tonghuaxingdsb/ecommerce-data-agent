@@ -60,6 +60,13 @@ def test_ambiguous_campaign_requires_a_named_event():
         ("各会员等级会员数", "users", ("vip_level",), None),
         ("各会员等级人数", "users", ("vip_level",), None),
         ("各等级人数", "users", ("vip_level",), None),
+        ("各等级用户数", "users", ("vip_level",), None),
+        ("各等级会员数", "users", ("vip_level",), None),
+        ("每个等级的会员总数", "users", ("vip_level",), None),
+        ("按等级统计用户数量", "users", ("vip_level",), None),
+        ("会员数按等级分组", "users", ("vip_level",), None),
+        ("近 30 天各等级新增用户数", "registered_users", ("vip_level",), "近 30 天"),
+        ("每个等级的注册会员", "registered_users", ("vip_level",), None),
         ("各会员等级的累计人数", "users", ("vip_level",), None),
         ("各等级新增人数", "registered_users", ("vip_level",), None),
         ("各等级复购人数", "repurchase_rate", ("vip_level",), None),
@@ -116,6 +123,8 @@ def test_unspecified_or_qualified_users_do_not_default_to_all_users(question):
         ("各会员等级会员数", USERS_BY_TIER_SQL, ["vip_level", "users"]),
         ("各会员等级人数", USERS_BY_TIER_SQL, ["vip_level", "users"]),
         ("各等级人数", USERS_BY_TIER_SQL, ["vip_level", "users"]),
+        ("各等级用户数", USERS_BY_TIER_SQL, ["vip_level", "users"]),
+        ("各等级会员数", USERS_BY_TIER_SQL, ["vip_level", "users"]),
         ("会员总人数", USERS_TOTAL_SQL, ["users"]),
         ("会员总数是多少", USERS_TOTAL_SQL, ["users"]),
         ("member count", USERS_TOTAL_SQL, ["users"]),
@@ -150,7 +159,7 @@ def test_mock_agent_matches_database_for_campaign_and_common_metrics(question, r
         assert "最低" in result["answer"]
     else:
         assert set(actual) == set(expected)
-    if question in {"各会员等级用户数", "各会员等级会员数", "各会员等级人数", "各等级人数"}:
+    if question.startswith("各") and columns == ["vip_level", "users"]:
         for tier, count in expected:
             assert f"{tier} {count:,} 人" in result["answer"]
 
