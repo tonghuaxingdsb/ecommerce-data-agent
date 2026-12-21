@@ -51,8 +51,14 @@ _UNSUPPORTED_DATA_TERMS = (
     "留存率", "流失", "签收", "物流", "竞品", "曝光", "点击率", "访客", "独立访客", "页面浏览量", "获客成本",
 )
 
+_HEADCOUNT = r"的?(?:累计|全部)?总?人数"
+CHINESE_TIER_HEADCOUNT = re.compile(
+    rf"(?:会员|vip|各个?|每个?|按)等级(?:看|统计)?(?:新增|注册|复购|用户|会员)?{_HEADCOUNT}"
+)
+CHINESE_REGISTRATION_HEADCOUNT = re.compile(rf"(?:新增|注册){_HEADCOUNT}")
 CHINESE_USER_COUNT = re.compile(
-    r"(?:用户|会员)(?:数(?!据)|量|人数|总数|总量)|多少[个名位]?(?:用户|会员(?!等级))"
+    rf"(?:用户|会员)(?:数(?!据)|量|{_HEADCOUNT}|总数|总量)|多少[个名位]?(?:用户|会员(?!等级))"
+    rf"|{CHINESE_TIER_HEADCOUNT.pattern}|{CHINESE_REGISTRATION_HEADCOUNT.pattern}"
 )
 
 ENGLISH_METRIC = re.compile(
@@ -123,9 +129,11 @@ def match_capability(question: str, *, has_query_context: bool = False) -> Capab
         or any(token in text for token in _NON_ANALYTIC_ACTIONS)
         or re.search(r"(?:写|生成|创作).{0,12}(?:诗|文案|故事|文章|介绍)", text)
     )
+    user_count = CHINESE_USER_COUNT.search(text)
     in_scope = (
         ENGLISH_METRIC.search(words)
         or _ENGLISH_BUSINESS_TERMS.search(words)
+        or user_count
         or any(token in text for token in (*_BUSINESS_TERMS, *_FOLLOW_UP_TERMS))
     )
     if non_analytic:
@@ -152,7 +160,7 @@ def match_capability(question: str, *, has_query_context: bool = False) -> Capab
     conversion = "转化" in text or re.search(r"\bconversion\s+rates?\b", words)
     profit = "毛利" in text or "利润" in text or re.search(r"\b(?:profits?|gross margins?)\b", words)
     unsupported_user_count = (
-        CHINESE_USER_COUNT.search(text)
+        user_count
         and "复购" not in text
         and re.search(r"活跃|付费|支付|下单|购买|消费|回流|退款|退货", text)
     )
