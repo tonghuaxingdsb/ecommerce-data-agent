@@ -52,8 +52,9 @@ _UNSUPPORTED_DATA_TERMS = (
 )
 
 _HEADCOUNT = r"的?(?:累计|全部)?总?人数"
+CHINESE_TIER_GROUP = re.compile(r"(?:各个?|每个?|按)等级")
 CHINESE_TIER_HEADCOUNT = re.compile(
-    rf"(?:会员|vip|各个?|每个?|按)等级(?:看|统计)?(?:新增|注册|复购|用户|会员)?{_HEADCOUNT}"
+    rf"(?:会员等级|vip等级|{CHINESE_TIER_GROUP.pattern})(?:看|统计)?(?:新增|注册|复购|用户|会员)?{_HEADCOUNT}"
 )
 CHINESE_REGISTRATION_HEADCOUNT = re.compile(rf"(?:新增|注册){_HEADCOUNT}")
 CHINESE_USER_COUNT = re.compile(

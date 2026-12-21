@@ -6,7 +6,7 @@ from typing import Any, Iterable
 
 from ecommerce_agent.capabilities import (
     CHINESE_REGISTRATION_HEADCOUNT,
-    CHINESE_TIER_HEADCOUNT,
+    CHINESE_TIER_GROUP,
     CHINESE_USER_COUNT,
     ENGLISH_METRIC,
     english_metric_or_group_follow_up,
@@ -306,7 +306,7 @@ def build_query_spec(
             explicit_analysis = "aggregate"
         elif not explicit_metrics and not unsupported_metric and "销售" in question:
             explicit_metrics = ("gmv",)
-    explicit_dimensions = _detect_dimensions(grouping_question)
+    explicit_dimensions = _detect_dimensions(grouping_question, explicit_metrics)
     if follow_up_slot == "dimension" and follow_up_value is not None:
         explicit_dimensions = (follow_up_value,)
     if not filter_follow_up:
@@ -1101,10 +1101,11 @@ def _detect_metrics(question: str) -> tuple[tuple[str, ...], str | None]:
 
 def has_explicit_grouping(question: str) -> bool:
     _, grouping_question, _ = extract_dimension_filters(question)
-    return bool(_detect_dimensions(grouping_question))
+    metrics, _ = _detect_metrics(question)
+    return bool(_detect_dimensions(grouping_question, metrics))
 
 
-def _detect_dimensions(question: str) -> tuple[str, ...]:
+def _detect_dimensions(question: str, metrics: tuple[str, ...] = ()) -> tuple[str, ...]:
     text = question.lower().replace(" ", "")
     dimensions: list[str] = []
     if any(token in text for token in ("类目", "品类")):
@@ -1115,7 +1116,9 @@ def _detect_dimensions(question: str) -> tuple[str, ...]:
         dimensions.append("channel")
     if re.search(r"(?:各|哪个|哪些|按|查看|看看|换成|改成|和|与|、)(?:地区|区域|大区)|(?:地区|区域|大区)呢", text):
         dimensions.append("area")
-    if "会员等级" in text or "vip等级" in text or CHINESE_TIER_HEADCOUNT.search(text):
+    if "会员等级" in text or "vip等级" in text or (
+        CHINESE_TIER_GROUP.search(text) and (USER_METRICS.intersection(metrics) or "repurchase_rate" in metrics)
+    ):
         dimensions.append("vip_level")
     if any(token in text for token in ("各月", "每月", "每个月", "逐月", "按月", "分月", "月度")):
         dimensions.append("order_month")
