@@ -5,6 +5,8 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Iterable
 
 from ecommerce_agent.capabilities import (
+    CHINESE_REGISTRATION_HEADCOUNT,
+    CHINESE_TIER_HEADCOUNT,
     CHINESE_USER_COUNT,
     ENGLISH_METRIC,
     english_metric_or_group_follow_up,
@@ -1077,7 +1079,7 @@ def _detect_metrics(question: str) -> tuple[tuple[str, ...], str | None]:
     refund_count = "refunded_orders" in english_metrics or bool(
         re.search(r"退款(?:的)?订单|订单退款|退款(?:单量|单数|有多少|多少单)", text)
     )
-    registrations = re.search(
+    registrations = CHINESE_REGISTRATION_HEADCOUNT.search(text) or re.search(
         r"(?:新增的?(?:注册)?|新?注册的?)(?:了?多少[个名位]?)?(?:用户|会员(?!等级))|新客(?:数|量)", text
     )
     distribution = ("会员等级" in text or "vip等级" in text) and "分布" in text
@@ -1113,7 +1115,7 @@ def _detect_dimensions(question: str) -> tuple[str, ...]:
         dimensions.append("channel")
     if re.search(r"(?:各|哪个|哪些|按|查看|看看|换成|改成|和|与|、)(?:地区|区域|大区)|(?:地区|区域|大区)呢", text):
         dimensions.append("area")
-    if "会员等级" in text or "vip等级" in text:
+    if "会员等级" in text or "vip等级" in text or CHINESE_TIER_HEADCOUNT.search(text):
         dimensions.append("vip_level")
     if any(token in text for token in ("各月", "每月", "每个月", "逐月", "按月", "分月", "月度")):
         dimensions.append("order_month")
