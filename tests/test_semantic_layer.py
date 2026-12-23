@@ -33,6 +33,28 @@ def test_query_spec_composes_metric_dimension_and_ranking(question, metric, dime
     assert validate_sql_semantics(build_query_spec(question, plan.query_spec), plan.candidate_sql).ok is True
 
 
+@pytest.mark.parametrize(
+    ("question", "metric"),
+    [
+        ("各等级销售额", "gmv"),
+        ("各等级订单量", "orders"),
+        ("各等级客单价", "avg_order_value"),
+        ("每个等级的销量", "units"),
+        ("按等级统计退款订单数", "refunded_orders"),
+        ("各等级复购率", "repurchase_rate"),
+        ("各等级用户数", "users"),
+    ],
+)
+def test_tier_shorthand_matches_explicit_membership_grouping(question, metric):
+    plan = fallback_sql_plan(question, "general_analysis")
+    explicit = fallback_sql_plan(question.replace("等级", "会员等级"), "general_analysis")
+
+    assert not plan.needs_clarification
+    assert plan.query_spec["metrics"] == (metric,)
+    assert plan.query_spec["dimensions"] == ("vip_level",)
+    assert plan.candidate_sql == explicit.candidate_sql
+
+
 def test_product_repurchase_is_not_rewritten_as_gmv():
     question = "什么商品的复购率高"
     plan = fallback_sql_plan(question, "product_analysis")
