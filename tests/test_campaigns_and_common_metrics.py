@@ -17,6 +17,10 @@ from ecommerce_agent.text_to_sql import fallback_sql_plan, parse_sql_plan
 DATABASE_URL = "postgresql://agent:agent@localhost:5432/ecommerce_agent"
 USERS_TOTAL_SQL = "SELECT COUNT(DISTINCT user_id) FROM dim_user"
 USERS_BY_TIER_SQL = "SELECT vip_level, COUNT(DISTINCT user_id) FROM dim_user GROUP BY vip_level"
+PAID_BY_TIER_SQL = (
+    "SELECT vip_level, {} FROM fact_orders JOIN dim_user USING (user_id) "
+    "WHERE status = 'paid' GROUP BY vip_level"
+)
 USERS_LAST_MONTH_SQL = (
     "WITH bounds AS (SELECT date_trunc('month', MAX(order_date)) AS month FROM fact_orders) "
     "SELECT COUNT(DISTINCT user_id) FROM dim_user CROSS JOIN bounds "
@@ -125,6 +129,13 @@ def test_unspecified_or_qualified_users_do_not_default_to_all_users(question):
         ("各等级人数", USERS_BY_TIER_SQL, ["vip_level", "users"]),
         ("各等级用户数", USERS_BY_TIER_SQL, ["vip_level", "users"]),
         ("各等级会员数", USERS_BY_TIER_SQL, ["vip_level", "users"]),
+        ("各等级销售额", PAID_BY_TIER_SQL.format("SUM(amount)::float8"), ["vip_level", "gmv"]),
+        ("各等级订单量", PAID_BY_TIER_SQL.format("COUNT(DISTINCT order_id)"), ["vip_level", "orders"]),
+        (
+            "各等级客单价",
+            PAID_BY_TIER_SQL.format("ROUND(SUM(amount) / COUNT(DISTINCT order_id), 2)::float8"),
+            ["vip_level", "avg_order_value"],
+        ),
         ("会员总人数", USERS_TOTAL_SQL, ["users"]),
         ("会员总数是多少", USERS_TOTAL_SQL, ["users"]),
         ("member count", USERS_TOTAL_SQL, ["users"]),
