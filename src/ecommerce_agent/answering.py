@@ -89,23 +89,20 @@ def build_chinese_analysis(
             f"该结果按 {spec.safety_stock_days or 7} 天安全库存计算，并假设在途库存和采购提前期为 0；"
             "它是基线计划，不是确定采购指令，实际下单前应补充在途库存、采购提前期和目标服务水平。"
         )
-    if "gmv_change" in first:
-        dimension = next((item for item in spec.dimensions if DIMENSION_RESULT_COLUMNS.get(item) in first), None)
-        dimension_column = DIMENSION_RESULT_COLUMNS.get(dimension or "")
-        if dimension and dimension_column:
-            change = number_or_zero(first.get("gmv_change"))
-            effect = "拉动" if change >= 0 else "拖累"
-            top_names = "、".join(str(row.get(dimension_column)) for row in rows[:3])
-            return (
-                f"{SUPPORTED_DIMENSIONS[dimension]}「{first.get(dimension_column)}」是当前排名第一的 GMV {effect}来源，"
-                f"本期销售额 {format_money(first.get('current_gmv'))}，比较期 {format_money(first.get('previous_gmv'))}，"
-                f"增量 {format_money(change)}，占整体净增量约 {number_or_zero(first.get('contribution_pct')):.2f}%。"
-                f"增量 Top3 为 {top_names}；建议同时关注负贡献项，区分增长来源与下滑拖累。"
-            )
+    if "gmv_change" in first and spec.dimensions:
+        change = number_or_zero(first.get("gmv_change"))
+        effect = "拉动" if change >= 0 else "拖累"
+        groups = [_chinese_group_label(row, spec.dimensions) for row in rows[:3]]
+        return (
+            f"{groups[0]}是当前排名第一的 GMV {effect}来源，"
+            f"本期销售额 {format_money(first.get('current_gmv'))}，比较期 {format_money(first.get('previous_gmv'))}，"
+            f"增量 {format_money(change)}，占整体净增量约 {number_or_zero(first.get('contribution_pct')):.2f}%。"
+            f"按增量排序，前 {len(groups)} 组为{'、'.join(groups)}。建议同时关注负贡献项，区分增长来源与下滑拖累。"
+        )
     if intent == "sales_overview" and not spec.dimensions and has_sales_comparison_results(first):
         return _build_chinese_sales_overview(question, first, spec)
     if len(spec.metrics) > 1:
-        return _build_chinese_multi_metric_summary(question, rows, spec)
+        return _build_chinese_metric_summary(question, rows, spec)
 
     if "order_month" in first and not any(
         column in first for dimension, column in DIMENSION_RESULT_COLUMNS.items() if dimension != "order_month"
@@ -125,7 +122,7 @@ def build_chinese_analysis(
                 + f"峰值出现在 {str(peak['order_month'])[:7]}，当月指标值为 {format_metric_value(metric, peak.get(metric_column))}。"
             )
 
-    if "order_date" in first and spec.metrics:
+    if "order_date" in first and spec.metrics and len(spec.dimensions) <= 1:
         metric = spec.metrics[0]
         metric_column = METRIC_RESULT_COLUMNS[metric]
         total = sum(number_or_zero(row.get(metric_column)) for row in rows)
@@ -137,15 +134,14 @@ def build_chinese_analysis(
         )
 
     if "repurchase_rate_pct" in first:
-        dimension = next((item for item in spec.dimensions if DIMENSION_RESULT_COLUMNS.get(item) in first), None)
-        if dimension:
-            column = DIMENSION_RESULT_COLUMNS[dimension]
-            top = first
+        if spec.dimensions:
+            group = _chinese_group_label(first, spec.dimensions)
+            direction = "最低" if spec.sort_direction == "asc" else "最高"
             return (
-                f"按当前口径，{SUPPORTED_DIMENSIONS[dimension]}「{top.get(column)}」的复购率最高，为 "
-                f"{number_or_zero(top.get('repurchase_rate_pct')):.2f}%。购买用户 {format_int(top.get('paid_users'))} 人，"
-                f"其中复购用户 {format_int(top.get('repeat_users'))} 人。"
-                f"该口径按{SUPPORTED_DIMENSIONS[dimension]}内同一用户至少产生 2 个不同 paid 订单计算，"
+                f"按当前口径，{group}的复购率{direction}，为 "
+                f"{number_or_zero(first.get('repurchase_rate_pct')):.2f}%。购买用户 {format_int(first.get('paid_users'))} 人，"
+                f"其中复购用户 {format_int(first.get('repeat_users'))} 人。"
+                "同一用户在同一分组内至少产生 2 个不同的已支付订单才算复购，"
                 "排名时需要同时关注购买用户数，避免小样本放大。"
             )
         return (
@@ -155,6 +151,8 @@ def build_chinese_analysis(
         )
 
     primary_metric = spec.metrics[0] if spec.metrics else None
+    if primary_metric and len(spec.dimensions) > 1:
+        return _build_chinese_metric_summary(question, rows, spec)
     primary_dimension = spec.dimensions[0] if spec.dimensions else None
     if primary_metric and primary_dimension:
         metric_column = METRIC_RESULT_COLUMNS[primary_metric]
@@ -213,7 +211,16 @@ def build_chinese_analysis(
     return f"已根据问题「{question}」完成查询，共返回 {len(rows)} 行结果。建议查看结果表中的头部项，并继续按时间、地区或渠道做拆分。"
 
 
-def _build_chinese_multi_metric_summary(question: str, rows: list[dict[str, Any]], spec: QuerySpec) -> str:
+def _chinese_group_label(row: dict[str, Any], dimensions: tuple[str, ...]) -> str:
+    groups = []
+    for dimension in dimensions:
+        name = row.get(DIMENSION_RESULT_COLUMNS[dimension])
+        label = name if name is not None else "未标明"
+        groups.append(f"{SUPPORTED_DIMENSIONS[dimension]}「{label}」")
+    return " × ".join(groups)
+
+
+def _build_chinese_metric_summary(question: str, rows: list[dict[str, Any]], spec: QuerySpec) -> str:
     metrics = metrics_in_question_order(question, spec.metrics)
     period = spec.time_range or "查询范围内"
     details = []
@@ -235,13 +242,9 @@ def _build_chinese_multi_metric_summary(question: str, rows: list[dict[str, Any]
             details.append(f"{label}无可用数据。")
             continue
         value, row = best
-        groups = []
-        for dimension in spec.dimensions:
-            name = row.get(DIMENSION_RESULT_COLUMNS[dimension])
-            label_name = name if name is not None else "未标明"
-            groups.append(f"{SUPPORTED_DIMENSIONS[dimension]}「{label_name}」")
+        group = _chinese_group_label(row, spec.dimensions)
         direction = "最低" if use_minimum else "最高"
-        details.append(f"{label}{direction}的是{'、'.join(groups)}，为 {format_metric_value(metric, value)}。")
+        details.append(f"{label}{direction}的是{group}，为 {format_metric_value(metric, value)}。")
     return f"{period}返回的 {len(rows):,} 组数据中，{''.join(details)}"
 
 
