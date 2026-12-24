@@ -117,7 +117,7 @@ def parse_sql_plan(
         or ("units" in spec.metrics and "product" in spec.dimensions and spec.sort_by == "units")
     )
     compiled = compile_query_spec(spec, question) if not candidate_sql or force_compiled else None
-    return SQLPlan(
+    plan = SQLPlan(
         intent=_intent_from_spec(spec, str(payload.get("intent") or default_intent)),
         needs_clarification=spec.needs_clarification,
         clarifying_question=spec.clarifying_question if spec.needs_clarification else "",
@@ -129,6 +129,9 @@ def parse_sql_plan(
         chart_y=compiled.chart_y if compiled and force_compiled else payload.get("chart_y") or (compiled.chart_y if compiled else None),
         query_spec=spec.to_dict(),
     )
+    if len(spec.dimensions) > 1:
+        return replace(plan, chart_type="table", chart_x=None, chart_y=None)
+    return plan
 
 
 def extract_json(text: str) -> str:
