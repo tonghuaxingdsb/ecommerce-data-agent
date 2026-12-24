@@ -18,6 +18,14 @@ def build_chart_spec(plan: dict[str, Any], columns: list[str], rows: list[dict[s
         chart_type, x_column, y_column = "bar", categorical[0], numeric[0]
     else:
         chart_type, x_column, y_column = "table", None, None
+    # Check both requested and inferred charts, including plans without grouping metadata.
+    dimensions = (plan.get("query_spec") or {}).get("dimensions") or ()
+    if len(dimensions) > 1 or (
+        x_column in categorical
+        and len(categorical) > 1
+        and len({str(row.get(x_column)) for row in rows}) < len(rows)
+    ):
+        chart_type, x_column, y_column = "table", None, None
     return {
         "type": chart_type,
         "x": x_column,

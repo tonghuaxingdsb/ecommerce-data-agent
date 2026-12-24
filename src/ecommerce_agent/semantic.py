@@ -755,6 +755,23 @@ def _forecast_horizon_label(horizon: str | None) -> str:
     return f"未来 {matched.group(1)} 天" if matched else "未来 30 天"
 
 
+def _metric_query(
+    spec: QuerySpec, *, sql: str, summary: str, chart_y: str | None, chart_type: str = "bar"
+) -> CompiledQuery:
+    # A single x column cannot identify a group formed by multiple dimensions.
+    if len(spec.dimensions) > 1:
+        return CompiledQuery(sql=sql, summary=summary)
+    if not spec.dimensions:
+        return CompiledQuery(sql=sql, summary=summary, chart_y=chart_y)
+    return CompiledQuery(
+        sql=sql,
+        summary=summary,
+        chart_type=chart_type,
+        chart_x=DIMENSION_RESULT_COLUMNS[spec.dimensions[0]],
+        chart_y=chart_y,
+    )
+
+
 def _compile_user_query(spec: QuerySpec) -> CompiledQuery:
     columns = {
         "vip_level": "u.vip_level",
@@ -778,14 +795,11 @@ def _compile_user_query(spec: QuerySpec) -> CompiledQuery:
     limit = f"\nLIMIT {spec.limit}" if spec.limit and groups else ""
     coverage = _period_coverage_clause(spec.time_range, users=True) if not groups else ""
     sql = f"{bounds}SELECT {', '.join(selects)}\nFROM dim_user u\n{joins}{where}{group_by}{coverage}{order_by}{limit}".strip()
-    chart_type = "table"
-    if spec.dimensions:
-        chart_type = "line" if spec.dimensions in {("order_month",), ("order_date",)} else "bar"
-    return CompiledQuery(
+    return _metric_query(
+        spec,
         sql=sql,
         summary=f"按用户注册记录统计{'、'.join(SUPPORTED_METRICS[metric] for metric in spec.metrics)}。",
-        chart_type=chart_type,
-        chart_x=DIMENSION_RESULT_COLUMNS[spec.dimensions[0]] if spec.dimensions else None,
+        chart_type="line" if spec.dimensions in {("order_month",), ("order_date",)} else "bar",
         chart_y=spec.metrics[0],
     )
 
@@ -824,15 +838,12 @@ WHERE {' AND '.join(where_parts)}{group_by}{coverage}{order_by}{limit}
             metric_scope = f"{period_label}（已支付订单）的"
         else:
             metric_scope += " paid "
-    chart_x = DIMENSION_RESULT_COLUMNS.get(spec.dimensions[0]) if spec.dimensions else None
-    chart_y = "share_pct" if is_share else METRIC_RESULT_COLUMNS.get(spec.metrics[0])
-    chart_type = "line" if spec.dimensions in {("order_date",), ("order_month",)} else "bar" if spec.dimensions else "table"
-    return CompiledQuery(
+    return _metric_query(
+        spec,
         sql=sql,
         summary=f"按{dimension_label}统计{metric_scope}{metric_label}。",
-        chart_type=chart_type,
-        chart_x=chart_x,
-        chart_y=chart_y,
+        chart_type="line" if spec.dimensions in {("order_date",), ("order_month",)} else "bar",
+        chart_y="share_pct" if is_share else METRIC_RESULT_COLUMNS.get(spec.metrics[0]),
     )
 
 
@@ -870,11 +881,10 @@ ORDER BY gmv_change {spec.sort_direction.upper()}{limit}
 """.strip()
     dimension_label = "、".join(SUPPORTED_DIMENSIONS[item] for item in spec.dimensions)
     comparison_label = "同比" if spec.comparison == "yoy" else "环比"
-    return CompiledQuery(
+    return _metric_query(
+        spec,
         sql=sql,
         summary=f"按{dimension_label}拆解{spec.time_range or time_intent.label} paid GMV 的{comparison_label}增量贡献。",
-        chart_type="bar",
-        chart_x=DIMENSION_RESULT_COLUMNS.get(spec.dimensions[0]),
         chart_y="gmv_change",
     )
 
@@ -916,12 +926,11 @@ FROM user_orders{outer_group_sql}{having}{order_by}{limit}
 """.strip()
     dimension_label = "、".join(SUPPORTED_DIMENSIONS[item] for item in spec.dimensions) or "整体"
     period_label = spec.time_range or "全部可用周期"
-    chart_x = DIMENSION_RESULT_COLUMNS.get(spec.dimensions[0]) if spec.dimensions else None
-    return CompiledQuery(
+    return _metric_query(
+        spec,
         sql=sql,
         summary=f"按{dimension_label}统计{period_label}内同一用户 paid 订单数不少于 2 次的复购率。",
-        chart_type="line" if spec.dimensions == ("order_month",) else "bar" if spec.dimensions else "table",
-        chart_x=chart_x,
+        chart_type="line" if spec.dimensions == ("order_month",) else "bar",
         chart_y="repurchase_rate_pct" if spec.dimensions else None,
     )
 

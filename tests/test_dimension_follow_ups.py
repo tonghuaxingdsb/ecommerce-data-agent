@@ -32,7 +32,7 @@ def capture_sql(sql: str) -> SQLExecutionResult:
         ("各渠道销售额", "看看地区", ("area",), "r.area", "area"),
         ("各商品销售额", "那按渠道呢？", ("channel",), "o.channel", "channel"),
         ("各商品销售额", "那按类目呢？", ("category",), "p.category", "category"),
-        ("各商品销售额", "改成按渠道和地区", ("channel", "area"), "o.channel, r.area", "channel"),
+        ("各商品销售额", "改成按渠道和地区", ("channel", "area"), "o.channel, r.area", None),
     ],
 )
 def test_offline_dimension_follow_up_replaces_the_previous_grouping(previous, question, dimensions, group_by, chart_x):
@@ -46,6 +46,7 @@ def test_offline_dimension_follow_up_replaces_the_previous_grouping(previous, qu
 
     assert result["query_spec"]["dimensions"] == dimensions
     assert result["plan"]["query_spec"] == result["query_spec"]
+    assert result["plan"]["chart_type"] == ("table" if chart_x is None else "bar")
     assert result["plan"]["chart_x"] == chart_x
     assert result["executed_sql"] == result["candidate_sql"] == result["plan"]["candidate_sql"]
     assert re.search(r"^GROUP BY (.+)$", result["executed_sql"], re.MULTILINE)[1] == group_by
