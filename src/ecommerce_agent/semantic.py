@@ -8,7 +8,6 @@ from ecommerce_agent.capabilities import (
     CHINESE_REGISTRATION_HEADCOUNT,
     CHINESE_TIER_GROUP,
     CHINESE_USER_COUNT,
-    ENGLISH_METRIC,
     english_metric_or_group_follow_up,
     match_capability,
 )
@@ -24,7 +23,7 @@ from ecommerce_agent.dimension_filters import (
     english_filter_follow_up,
     extract_dimension_filters,
 )
-from ecommerce_agent.language import detect_response_language
+from ecommerce_agent.language import ENGLISH_METRIC, detect_response_language
 from ecommerce_agent.time_intelligence import (
     SALES_COMPARISON_METRICS,
     build_period_predicates,

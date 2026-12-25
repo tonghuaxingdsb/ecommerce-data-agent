@@ -61,6 +61,9 @@ def test_unsupported_explicit_scope_is_clarified(question):
         "revenue in May 2026", "November revenue", "sales in May vs last month",
         "May I see revenue in May?", "How much did May sales grow?", "Did sales in May increase?",
         "May 1st revenue", "How large was the May increase in revenue?",
+        "The report may include revenue in May", "May I see May revenue?",
+        "May revenue by channel", "May total sales", "May sales last month", "Show May orders",
+        "Sales May vs last month", "May revenue may increase", "May sales volume",
     ],
 )
 def test_english_month_names_cannot_fall_back_to_unbounded_sales(question):
@@ -81,6 +84,7 @@ def test_english_month_names_cannot_fall_back_to_unbounded_sales(question):
         ("What may the order count be?", None),
         ("Sales may increase", None),
         ("Revenue may be higher this month", "本月"),
+        ("Sales may depend on traffic", None),
     ],
 )
 def test_modal_may_does_not_introduce_a_month_scope(question, period):
@@ -88,6 +92,26 @@ def test_modal_may_does_not_introduce_a_month_scope(question, period):
     plan = fallback_sql_plan(question, "sales_overview")
     assert not plan.needs_clarification
     assert plan.query_spec["time_range"] == period
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "the report may include revenue last month",
+        "this may explain the revenue drop last month",
+        "may revenue be higher last month",
+        "The dashboard may summarize sales last month",
+        "May sales outperform forecasts last month?",
+    ],
+)
+def test_modal_may_preserves_explicit_last_month_sales(question):
+    expected = fallback_sql_plan("revenue last month", "sales_overview")
+    payload = json.dumps({"candidate_sql": "SELECT SUM(amount) AS gmv FROM fact_orders"})
+
+    for plan in (fallback_sql_plan(question, "sales_overview"), parse_sql_plan(payload, "sales_overview", question)):
+        assert not plan.needs_clarification
+        assert plan.query_spec["time_range"] == "上个月"
+        assert plan.candidate_sql == expected.candidate_sql
 
 
 def test_last_month_channel_gmv_matches_postgres():

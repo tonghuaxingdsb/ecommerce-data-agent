@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 
 from ecommerce_agent.dimension_filters import ENGLISH_GROUPS, english_filter_follow_up, english_follow_up_subject
-from ecommerce_agent.language import detect_response_language
+from ecommerce_agent.language import ENGLISH_METRIC, detect_response_language
 from ecommerce_agent.time_intelligence import campaign_match, is_time_only_question, time_scope_issue
 
 
@@ -62,19 +62,6 @@ CHINESE_USER_COUNT = re.compile(
     rf"|{CHINESE_TIER_HEADCOUNT.pattern}|{CHINESE_REGISTRATION_HEADCOUNT.pattern}"
 )
 
-ENGLISH_METRIC = re.compile(
-    r"\b(?:"
-    r"(?P<repurchase_rate>repurchase(?:\s+rates?)?)|"
-    r"(?P<avg_order_value>aov|(?:avg|average)\s+order\s+value)|"
-    r"(?P<units>units?(?:\s+sold)?)|"
-    r"(?P<refunded_orders>refunded\s+orders?)|"
-    r"(?P<orders>number\s+of\s+orders|orders|order\s+(?:count|volume))|"
-    r"(?P<registered_users>(?:new|registered)\s+(?:(?:users?|customers?|members?)(?:\s+count)?|membership\s+count))|"
-    r"(?P<users>(?:user|customer|member|membership)\s+count|users|customers|members)|"
-    r"(?P<gmv>gmv|revenue|sales|gross\s+merchandise\s+value)"
-    r")\b",
-    re.IGNORECASE | re.ASCII,
-)
 _ENGLISH_BUSINESS_TERMS = re.compile(
     r"\b(?:products?|skus?|categor(?:y|ies)|channels?|regions?|member(?:s|ship)?|inventory)\b",
     re.IGNORECASE | re.ASCII,
