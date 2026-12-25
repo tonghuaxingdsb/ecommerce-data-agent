@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from ecommerce_agent.dimension_filters import DIMENSION_FILTER_COLUMNS, DIMENSION_FILTER_JOINS, dimension_filter_sql
+from ecommerce_agent.language import ENGLISH_METRIC
 
 
 SALES_COMPARISON_METRICS = frozenset({"gmv", "orders", "units", "avg_order_value"})
@@ -77,10 +78,14 @@ _RELATIVE_PERIOD = re.compile(
 _ENGLISH_DATE = re.compile(
     r"\b(?:" + "|".join(_ENGLISH_RELATIVE) + r"|(?:last|past) +(?P<days>\d+) +days?)\b"
 )
-_MAY_SUBJECT = r"(?:i|we|you|he|she|it|they|there)"
-_MAY_VERB = (
-    r"(?:be|have|grow|increase|decrease|rise|fall|drop|decline|change|vary|fluctuate|improve|reach|exceed"
-    r"|see|want|need|show|sell|buy|affect|expect)\b"
+_MAY_DATE_PREFIX = re.compile(
+    r"\b(?:in|for|during|from|since|until|through|between|before|after|by|of|last|next|the|\d{4})$"
+)
+_MAY_DATE_SUFFIX = re.compile(r"(?![a-z])|(?:by|for|in|from|of|per|across|on|and|or|vs|versus|compared)\b")
+_MAY_METRIC_PREFIX = re.compile(r"(?:(?:total|overall|daily|weekly|paid|channel|product|category|regional) )+")
+_MAY_METRIC_QUALIFIER = re.compile(
+    r"(?:last|this|next|past|growth|breakdown|trends?|share|total|volume|report|please"
+    r"|is|are|was|were|has|had|may)\b"
 )
 _UNSUPPORTED_DATE = re.compile(
     r"(?<!\d)\d{4}[-/.]\d{1,2}|[0-9０-９一二三四五六七八九十]+\s*月"
@@ -123,20 +128,19 @@ def _mentions_may_as_month(text: str) -> bool:
     # Check each occurrence separately: "May I see sales in May?" contains both uses.
     for match in re.finditer(r"\bmay\b", text):
         before, after = text[:match.start()].rstrip(), text[match.end():].lstrip()
-        if re.search(r"\b(?:in|for|during|from|since|until|through|before|after|by|of|last|this|next|the)$", before):
+        if _MAY_DATE_PREFIX.search(before) or _MAY_DATE_SUFFIX.match(after) or _ENGLISH_DATE.match(after):
             return True
-        if re.match(rf"{_MAY_SUBJECT}\b", after) or (
-            re.search(rf"\b{_MAY_SUBJECT}$", before) and re.match(r"[a-z]", after)
-        ):
+        prefix = _MAY_METRIC_PREFIX.match(after)
+        metric = ENGLISH_METRIC.match(after, prefix.end() if prefix else 0)
+        if not metric:
             continue
-        if before and re.match(rf"(?:(?:not|also|still) )?{_MAY_VERB}", after):
-            continue
-        # Inverted subject and verb, as in "How much may sales grow?"
-        if re.search(r"\b(?:how(?: much| many)?|what|when|where|why)$", before) and re.match(
-            rf"(?:[a-z]+ ){{1,3}}{_MAY_VERB}", after
-        ):
-            continue
-        return True
+        # "May revenue by channel" names a month. In "May revenue be higher?"
+        # or "How much may sales grow?", the metric is the subject of a question.
+        if before and not re.search(r"\b(?:how(?: much| many)?|what|when|where|why)$", before):
+            return True
+        tail = after[metric.end():].lstrip()
+        if _MAY_DATE_SUFFIX.match(tail) or _MAY_METRIC_QUALIFIER.match(tail):
+            return True
     return False
 
 
