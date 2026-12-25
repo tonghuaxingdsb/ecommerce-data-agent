@@ -8,6 +8,7 @@ import pytest
 from ecommerce_agent.config import Settings
 from ecommerce_agent.sql_tool import execute_sql
 from ecommerce_agent.text_to_sql import fallback_sql_plan, parse_sql_plan
+from ecommerce_agent.time_intelligence import time_scope_issue
 
 
 DATABASE_URL = "postgresql://agent:agent@localhost:5432/ecommerce_agent"
@@ -51,6 +52,42 @@ def test_unsupported_explicit_scope_is_clarified(question):
     plan = fallback_sql_plan(question, "sales_overview")
     assert plan.needs_clarification
     assert not plan.candidate_sql
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "May revenue", "revenue in May", "may sales", "orders for MAY", "May 2026 revenue",
+        "revenue in May 2026", "November revenue", "sales in May vs last month",
+        "May I see revenue in May?", "How much did May sales grow?", "Did sales in May increase?",
+        "May 1st revenue", "How large was the May increase in revenue?",
+    ],
+)
+def test_english_month_names_cannot_fall_back_to_unbounded_sales(question):
+    payload = json.dumps({"candidate_sql": "SELECT SUM(amount) AS gmv FROM fact_orders WHERE status = 'paid'"})
+    for plan in (fallback_sql_plan(question, "sales_overview"), parse_sql_plan(payload, "sales_overview", question)):
+        assert plan.needs_clarification
+        assert "time range" in plan.clarifying_question
+        assert not plan.candidate_sql
+
+
+@pytest.mark.parametrize(
+    ("question", "period"),
+    [
+        ("May I see revenue?", None),
+        ("May we see orders last month?", "上个月"),
+        ("We may review revenue by channel", None),
+        ("How much may sales grow?", None),
+        ("What may the order count be?", None),
+        ("Sales may increase", None),
+        ("Revenue may be higher this month", "本月"),
+    ],
+)
+def test_modal_may_does_not_introduce_a_month_scope(question, period):
+    assert time_scope_issue(question) is None
+    plan = fallback_sql_plan(question, "sales_overview")
+    assert not plan.needs_clarification
+    assert plan.query_spec["time_range"] == period
 
 
 def test_last_month_channel_gmv_matches_postgres():
