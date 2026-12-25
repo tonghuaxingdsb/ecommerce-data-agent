@@ -77,6 +77,11 @@ _RELATIVE_PERIOD = re.compile(
 _ENGLISH_DATE = re.compile(
     r"\b(?:" + "|".join(_ENGLISH_RELATIVE) + r"|(?:last|past) +(?P<days>\d+) +days?)\b"
 )
+_MAY_SUBJECT = r"(?:i|we|you|he|she|it|they|there)"
+_MAY_VERB = (
+    r"(?:be|have|grow|increase|decrease|rise|fall|drop|decline|change|vary|fluctuate|improve|reach|exceed"
+    r"|see|want|need|show|sell|buy|affect|expect)\b"
+)
 _UNSUPPORTED_DATE = re.compile(
     r"(?<!\d)\d{4}[-/.]\d{1,2}|[0-9０-９一二三四五六七八九十]+\s*月"
     r"|(?:近|最近|过去|未来|接下来)\s*[0-9０-９一二三四五六七八九十两]+\s*(?:个?月|周|年|天|日)"
@@ -86,7 +91,7 @@ _UNSUPPORTED_DATE = re.compile(
     r"|(?<![a-z0-9])q[0-9]+(?![a-z0-9])|[0-9０-９一二三四五六七八九十]+\s*季度"
     r"|\b(?:in|since|before|after|during|from)\s+\d{4}\b"
     r"|\b(?:january|february|march|april|june|july|august|september|october|november|december)\b"
-    r"|\bmay\s+\d{1,4}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b"
+    r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b"
 )
 
 
@@ -114,8 +119,31 @@ def needs_time_clarification(question: str) -> bool:
     return time_scope_issue(question) is not None
 
 
+def _mentions_may_as_month(text: str) -> bool:
+    # Check each occurrence separately: "May I see sales in May?" contains both uses.
+    for match in re.finditer(r"\bmay\b", text):
+        before, after = text[:match.start()].rstrip(), text[match.end():].lstrip()
+        if re.search(r"\b(?:in|for|during|from|since|until|through|before|after|by|of|last|this|next|the)$", before):
+            return True
+        if re.match(rf"{_MAY_SUBJECT}\b", after) or (
+            re.search(rf"\b{_MAY_SUBJECT}$", before) and re.match(r"[a-z]", after)
+        ):
+            continue
+        if before and re.match(rf"(?:(?:not|also|still) )?{_MAY_VERB}", after):
+            continue
+        # Inverted subject and verb, as in "How much may sales grow?"
+        if re.search(r"\b(?:how(?: much| many)?|what|when|where|why)$", before) and re.match(
+            rf"(?:[a-z]+ ){{1,3}}{_MAY_VERB}", after
+        ):
+            continue
+        return True
+    return False
+
+
 def time_scope_issue(question: str) -> str | None:
     text = " ".join(question.lower().split())
+    if _mentions_may_as_month(text):
+        return "unsupported"
     # An event and its attached year form one expression.
     without_campaigns, campaign_count = _CAMPAIGN_PATTERN.subn(" ", text)
     quarter = _NUMBERED_QUARTER.search(without_campaigns)
