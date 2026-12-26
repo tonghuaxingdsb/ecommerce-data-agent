@@ -81,7 +81,12 @@ _ENGLISH_DATE = re.compile(
 _MAY_DATE_PREFIX = re.compile(
     r"\b(?:in|for|during|from|since|until|through|between|before|after|by|of|last|next|the|\d{4})$"
 )
+_MAY_REQUEST = re.compile(
+    r"(?:(?:can|could|would|may) (?:you|i|we) )?(?:please )?(?:show|give|see|list|compare)(?: me| us)?"
+    r"|(?:what|how(?: much| many)?) (?:about|is|are|was|were|did)"
+)
 _MAY_DATE_SUFFIX = re.compile(r"(?![a-z])|(?:by|for|in|from|of|per|across|on|and|or|vs|versus|compared)\b")
+_MAY_MODAL_SUBJECT = re.compile(r"(?:i|we|you|he|she|it|they|there|an?|the|our|your|my|their)\b")
 _MAY_METRIC_PREFIX = re.compile(r"(?:(?:total|overall|daily|weekly|paid|channel|product|category|regional) )+")
 _MAY_METRIC_QUALIFIER = re.compile(
     r"(?:last|this|next|past|growth|breakdown|trends?|share|total|volume|report|please"
@@ -128,18 +133,32 @@ def _mentions_may_as_month(text: str) -> bool:
     # Check each occurrence separately: "May I see sales in May?" contains both uses.
     for match in re.finditer(r"\bmay\b", text):
         before, after = text[:match.start()].rstrip(), text[match.end():].lstrip()
-        if _MAY_DATE_PREFIX.search(before) or _MAY_DATE_SUFFIX.match(after) or _ENGLISH_DATE.match(after):
+        if _MAY_DATE_PREFIX.search(before) or _MAY_REQUEST.fullmatch(before):
             return True
-        prefix = _MAY_METRIC_PREFIX.match(after)
-        metric = ENGLISH_METRIC.match(after, prefix.end() if prefix else 0)
+        if _MAY_DATE_SUFFIX.match(after) or _ENGLISH_DATE.match(after):
+            return True
+        if before and not re.search(r"\b(?:how(?: much| many)?|what|when|where|why)$", before):
+            # Do not search past a possible verb in "the report may include sales".
+            prefix = _MAY_METRIC_PREFIX.match(after)
+            if ENGLISH_METRIC.match(after, prefix.end() if prefix else 0):
+                return True
+            continue
+        if _MAY_MODAL_SUBJECT.match(after):
+            continue
+        # A leading May can qualify a whole phrase, e.g. "May monthly sales revenue".
+        # A predicate after that phrase can instead signal "May sales revenue grow?"
+        metric = ENGLISH_METRIC.search(after)
         if not metric:
             continue
-        # "May revenue by channel" names a month. In "May revenue be higher?"
-        # or "How much may sales grow?", the metric is the subject of a question.
-        if before and not re.search(r"\b(?:how(?: much| many)?|what|when|where|why)$", before):
-            return True
         tail = after[metric.end():].lstrip()
+        while next_metric := ENGLISH_METRIC.match(tail):
+            tail = tail[next_metric.end():].lstrip()
         if _MAY_DATE_SUFFIX.match(tail) or _MAY_METRIC_QUALIFIER.match(tail):
+            return True
+        # Ambiguous standalone headings should not silently query all history.
+        if before or text.endswith(("?", "？")) or re.match(r"(?:be|have|not)\b", tail):
+            continue
+        if not parse_time_intent(tail).explicit:
             return True
     return False
 

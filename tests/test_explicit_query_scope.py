@@ -64,6 +64,10 @@ def test_unsupported_explicit_scope_is_clarified(question):
         "The report may include revenue in May", "May I see May revenue?",
         "May revenue by channel", "May total sales", "May sales last month", "Show May orders",
         "Sales May vs last month", "May revenue may increase", "May sales volume",
+        "May monthly revenue", "May monthly sales", "May sales revenue",
+        "May online sales", "May sales GMV",
+        "Show me May monthly revenue", "What was May monthly revenue?", "May I see May monthly sales?",
+        "May monthly sales revenue by channel", "May sales revenue performance",
     ],
 )
 def test_english_month_names_cannot_fall_back_to_unbounded_sales(question):
@@ -78,6 +82,9 @@ def test_english_month_names_cannot_fall_back_to_unbounded_sales(question):
     ("question", "period"),
     [
         ("May I see revenue?", None),
+        ("May I see monthly sales?", None),
+        ("May sales improve in 2026", "2026年"),
+        ("May a report include sales last month?", "上个月"),
         ("May we see orders last month?", "上个月"),
         ("We may review revenue by channel", None),
         ("How much may sales grow?", None),
@@ -102,6 +109,9 @@ def test_modal_may_does_not_introduce_a_month_scope(question, period):
         "may revenue be higher last month",
         "The dashboard may summarize sales last month",
         "May sales outperform forecasts last month?",
+        "May monthly sales exceed forecasts last month?",
+        "May sales revenue be higher last month?",
+        "The list may include revenue last month",
     ],
 )
 def test_modal_may_preserves_explicit_last_month_sales(question):
