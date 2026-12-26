@@ -90,6 +90,8 @@ DIMENSION_FILTER_JOINS = {
     "brand": "JOIN dim_product p ON p.product_id = o.product_id",
 }
 
+MEMBERSHIP_LEVELS = tuple(ENGLISH_DIMENSION_VALUES["vip_level"])
+
 _LABELS = {
     "area": r"地区|区域|大区",
     "channel": r"(?:流量)?渠道",
@@ -111,11 +113,30 @@ _VALUES = {
         "母婴": "母婴玩具",
         "图书": "图书文创",
     },
-    "vip_level": dict.fromkeys(("普通", "银卡", "金卡", "黑金")),
+    "vip_level": dict.fromkeys(MEMBERSHIP_LEVELS),
     "brand": dict.fromkeys(("云禾", "北桥", "鹿屿", "橙造", "拾光", "小满", "星野", "南枝", "青木", "朴作")),
 }
 _LABEL_REQUIRED = {"channel": {"搜索", "推荐", "广告"}, "vip_level": {"普通"}}
 _QUOTED_VALUE = r'''[“「\x22](?P<value>[^”」\x22\r\n]+)[”」\x22]'''
+
+_CHINESE_TIER_TIME = r"(?:最?近\s*\d+|[上这]个?|[本今昨去当])\s*[年月日天周季][份度]?|双十[一二]"
+# Match the whole tier before looking for known substrings (白金卡 is not 金卡).
+_CHINESE_TIER_FILTERS = (
+    r"(?:会员等级|VIP\s*等级)\s*(?:为|是|等于|[:：=])\s*['‘]?(?P<value>[\u4e00-\u9fffA-Za-z0-9、]+?)"
+    r"(?=的|会员|用户|按|在|且|各|[、和与](?:地区|区域|渠道|类目|品牌)|销售|订单|客单价|销量|复购|退款|GMV|"
+    rf"{_CHINESE_TIER_TIME}|[^\w、]|$)",
+    r"^\s*(?:会员等级|VIP\s*等级)\s*(?![的和与及各按]|分组|分布|统计|划分|排名|新增|注册|复购)"
+    r"(?P<value>[\u4e00-\u9fff]{2,4}?)(?=的|会员)",
+)
+# Consume time, count and grouping phrases without backtracking into them as tiers.
+_CHINESE_MEMBER_TIER = re.compile(
+    r"(?:^|[\s，,、：:和与或]|\d\s*[年月日天周季][份度]?+)"
+    rf"(?:{_CHINESE_TIER_TIME}|当前|目前|"
+    r"请问?|帮我|查询?|统计|看看|查看|一下|换成|改成|的|全部|所有|全体|总共|一共|共有?|"
+    r"有?多少[个名位]?|新增|注册|复购|付费|活跃|累计|各个?|每个?|按(?:[年月日天周季][份度]?)?|"
+    r"(?:会员)?等级(?:为|是|等于)?|地区|区域|渠道|类目|品牌)*+"
+    r"(?P<tier>[\u4e00-\u9fff]{2,4}?)\s*(?:的\s*)?会员(?!等级)"
+)
 
 _ENGLISH_VALUES = {
     field: {label.lower(): value for value, label in values.items()}
@@ -309,6 +330,7 @@ def extract_dimension_filters(question: str) -> tuple[dict[str, str], str, tuple
         _extract_english_filters(question) if detect_response_language(question) == "en" else ({}, [], False)
     )
     ambiguous = ["scope"] if unknown else []
+    tier_spans = []
     for field, candidates in _VALUES.items():
         labels = _LABELS[field]
         values = "|".join(map(re.escape, sorted(candidates, key=len, reverse=True)))
@@ -316,6 +338,7 @@ def extract_dimension_filters(question: str) -> tuple[dict[str, str], str, tuple
         patterns = (
             rf"(?:{labels})\s*(?:为|是|等于|[:：=])?\s*{_QUOTED_VALUE}",
             rf"{_QUOTED_VALUE}\s*(?:的\s*)?(?:{labels})",
+            *(_CHINESE_TIER_FILTERS if field == "vip_level" else ()),
             rf"(?:{labels})\s*(?:为|是|等于|[:：=])?\s*{value}",
             rf"{value}\s*(?:的\s*)?(?:{labels})",
         )
@@ -335,14 +358,23 @@ def extract_dimension_filters(question: str) -> tuple[dict[str, str], str, tuple
                 matches.append(match)
         resolved = dict.fromkeys(dimension_filter_value(field, match["value"].strip()) for match in matches)
         resolved.update(dict.fromkeys(english_values.get(field, ())))
-        if len(resolved) > 1:
+        if len(resolved) > 1 or (field == "vip_level" and resolved.keys() - candidates.keys()):
             ambiguous.append(field)
         elif resolved and (value := next(iter(resolved))):
             filters[field] = value
-        spans.extend(match.span() for match in matches)
+        field_spans = tier_spans if field == "vip_level" else spans
+        field_spans.extend(match.span() for match in matches)
 
+    # Hide other scopes first so 华东金卡会员 and 华东的钻石会员 have clean tier boundaries.
     masked_question = list(question)
     for start, end in spans:
+        masked_question[start:end] = " " * (end - start)
+    if "vip_level" not in ambiguous and any(
+        match["tier"] not in MEMBERSHIP_LEVELS for match in _CHINESE_MEMBER_TIER.finditer("".join(masked_question))
+    ):
+        filters.pop("vip_level", None)
+        ambiguous.append("vip_level")
+    for start, end in tier_spans:
         masked_question[start:end] = " " * (end - start)
     return filters, "".join(masked_question), tuple(ambiguous)
 

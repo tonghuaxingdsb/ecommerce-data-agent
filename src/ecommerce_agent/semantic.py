@@ -17,6 +17,7 @@ from ecommerce_agent.dimension_filters import (
     DIMENSION_FILTER_LABELS,
     ENGLISH_GROUPS,
     ENGLISH_TOP_GROUP,
+    MEMBERSHIP_LEVELS,
     dimension_filter_equalities,
     dimension_filter_sql,
     dimension_filter_value,
@@ -309,8 +310,9 @@ def build_query_spec(
     if follow_up_slot == "dimension" and follow_up_value is not None:
         explicit_dimensions = (follow_up_value,)
     if not filter_follow_up:
-        supplied_dimensions = tuple(dimension for dimension in supplied_dimensions if dimension not in explicit_filters)
-        inherited_dimensions = tuple(dimension for dimension in inherited_dimensions if dimension not in explicit_filters)
+        filter_fields = explicit_filters.keys() | set(ambiguous_filters)
+        supplied_dimensions = tuple(dimension for dimension in supplied_dimensions if dimension not in filter_fields)
+        inherited_dimensions = tuple(dimension for dimension in inherited_dimensions if dimension not in filter_fields)
 
     metrics = explicit_metrics or supplied_metrics or inherited_metrics
     dimensions = explicit_dimensions or supplied_dimensions or inherited_dimensions
@@ -326,7 +328,7 @@ def build_query_spec(
         filters,
         tuple(QueryFilter(field=field, operator="=", value=value) for field, value in explicit_filters.items()),
     )
-    filters = tuple(item for item in filters if item.field != "status")
+    filters = tuple(item for item in filters if item.field != "status" and item.field not in ambiguous_filters)
     if not USER_METRICS.intersection(metrics):
         status = "refunded" if "refunded_orders" in metrics else "paid"
         filters = (*filters, QueryFilter(field="status", operator="=", value=status))
@@ -426,6 +428,8 @@ def build_query_spec(
     elif ambiguous_filters:
         if english:
             clarification = "Please specify one supported value per filter, such as Search, East China, or Black Gold."
+        elif "vip_level" in ambiguous_filters:
+            clarification = f"请指定一个会员等级，支持的等级有{'、'.join(MEMBERSHIP_LEVELS)}。"
         else:
             labels = "、".join(DIMENSION_FILTER_LABELS[field] for field in ambiguous_filters)
             clarification = f"请为每个筛选维度提供一个值：{labels}。"
