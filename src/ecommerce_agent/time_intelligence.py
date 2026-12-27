@@ -25,11 +25,13 @@ class TimeIntent:
     calendar_month: int | None = None
     campaign_year_offset: int | None = None
     calendar_quarter: int | None = None
+    relative_quarter_year: str | None = None
 
 
-_CAMPAIGN_YEAR_OFFSETS = {"前年": -2, "去年": -1, "今年": 0, "明年": 1}
+_RELATIVE_YEAR_OFFSETS = {"前年": -2, "去年": -1, "今年": 0, "明年": 1}
+_RELATIVE_YEAR = r"(?P<relative_year>(?<!大)前年|去年|今年|明年)"
 _CAMPAIGN_PATTERN = re.compile(
-    r"(?:(?:(?<!\d)(?P<year>[12]\d{3})\s*年?|(?P<relative_year>(?<!大)前年|去年|今年|明年))\s*(?:的\s*)?)?"
+    rf"(?:(?:(?<!\d)(?P<year>[12]\d{{3}})\s*年?|{_RELATIVE_YEAR})\s*(?:的\s*)?)?"
     r"(?P<event>双\s*(?:十一|11)|(?<![\d近])618(?!\d|\s*[天日]))"
 )
 
@@ -44,8 +46,9 @@ _QUARTER_ORDINALS = "一二三四"
 _NUMBERED_QUARTER = re.compile(
     r"(?<![a-z0-9０-９一二三四五六七八九十])(?:"
     r"q(?P<index_first>[1-4])\s+(?:of\s+)?(?P<year_last>[1-9][0-9]{3})\b(?![-/.]\d)"
-    r"|(?:(?P<year_first>[1-9][0-9]{3})\s*(?:年\s*(?:的\s*)?|-\s*)?)?"
-    r"(?:第?\s*(?P<ordinal>[一二三四1-4])\s*季度|q(?P<index_last>[1-4])(?![a-z0-9])))",
+    r"|(?:(?P<year_first>[1-9][0-9]{3})\s*(?:年\s*(?:的\s*)?|-\s*)?"
+    rf"|{_RELATIVE_YEAR}\s*(?:的\s*)?)?"
+    r"(?:第?\s*(?P<ordinal>[一二三四1-4])\s*季度|q(?P<index_last>[1-4])(?![a-z0-9]|\s+(?:of\s+)?\d{4})))",
     re.IGNORECASE,
 )
 _ENGLISH_RELATIVE = {
@@ -112,7 +115,7 @@ def explicit_calendar_year(question: str) -> int | None:
 
 
 def _quarter_year(quarter: re.Match[str]) -> str | None:
-    return quarter["year_first"] or quarter["year_last"]
+    return quarter["year_first"] or quarter["year_last"] or quarter["relative_year"]
 
 
 def is_time_only_question(question: str) -> bool:
@@ -167,7 +170,7 @@ def time_scope_issue(question: str) -> str | None:
     text = " ".join(question.lower().split())
     if _mentions_may_as_month(text):
         return "unsupported"
-    # An event and its attached year form one expression.
+    # An event or numbered quarter and its attached year form one expression.
     without_campaigns, campaign_count = _CAMPAIGN_PATTERN.subn(" ", text)
     quarter = _NUMBERED_QUARTER.search(without_campaigns)
     other_scopes, quarter_count = _NUMBERED_QUARTER.subn(" ", without_campaigns)
@@ -194,7 +197,7 @@ def time_scope_issue(question: str) -> str | None:
 
 
 def parse_time_intent(
-    question: str, *, inherited_quarter_year: int | None = None, inherited_month_year: int | None = None
+    question: str, *, inherited_quarter_year: int | str | None = None, inherited_month_year: int | None = None
 ) -> TimeIntent:
     english_text = " ".join(question.lower().split())
     english_date = _ENGLISH_DATE.search(english_text)
@@ -205,8 +208,13 @@ def parse_time_intent(
     day_match = _ROLLING_DAYS_PATTERN.search(text)
     quarter = _NUMBERED_QUARTER.search(question)
     calendar_quarter = None
+    relative_quarter_year = None
     if quarter and (year := _quarter_year(quarter) or inherited_quarter_year):
-        calendar_year = int(year)
+        if isinstance(year, str) and year in _RELATIVE_YEAR_OFFSETS:
+            relative_quarter_year = year
+            calendar_year = None
+        else:
+            calendar_year = int(year)
         ordinal = quarter["ordinal"]
         calendar_quarter = (
             _QUARTER_ORDINALS.index(ordinal) + 1
@@ -240,10 +248,11 @@ def parse_time_intent(
         if campaign_year is not None:
             label = f"{campaign_year}年{name}"
         elif relative_year is not None:
-            campaign_year_offset = _CAMPAIGN_YEAR_OFFSETS[relative_year]
+            campaign_year_offset = _RELATIVE_YEAR_OFFSETS[relative_year]
             label = f"{relative_year}{name}"
     elif calendar_quarter:
-        days, label = 90, f"{calendar_year}年第{_QUARTER_ORDINALS[calendar_quarter - 1]}季度"
+        year_prefix = relative_quarter_year or f"{calendar_year}年"
+        days, label = 90, f"{year_prefix}第{_QUARTER_ORDINALS[calendar_quarter - 1]}季度"
         calendar_period = "quarter"
     elif calendar_month:
         year_prefix = f"{calendar_year}年" if calendar_year else ""
@@ -296,6 +305,7 @@ def parse_time_intent(
         period_offset=period_offset, campaign_day=campaign_day, campaign_year=campaign_year,
         calendar_year=calendar_year, explicit=explicit, calendar_month=calendar_month,
         campaign_year_offset=campaign_year_offset, calendar_quarter=calendar_quarter,
+        relative_quarter_year=relative_quarter_year,
     )
 
 
@@ -307,9 +317,9 @@ def build_period_sql(time_intent: TimeIntent) -> str:
 
 def build_period_predicates(time_intent: TimeIntent, date_column: str = "o.order_date") -> tuple[str, str]:
     """Build current and comparison predicates for reusable dimensional analysis."""
+    anchor_year = "EXTRACT(YEAR FROM end_date)::int"
     if time_intent.campaign_day:
         month, day = time_intent.campaign_day
-        anchor_year = "EXTRACT(YEAR FROM end_date)::int"
         if time_intent.campaign_year is not None:
             event_date = f"make_date({time_intent.campaign_year}, {month}, {day})"
         elif time_intent.campaign_year_offset is not None:
@@ -326,12 +336,15 @@ def build_period_predicates(time_intent: TimeIntent, date_column: str = "o.order
     if time_intent.calendar_month:
         month = time_intent.calendar_month
         year = time_intent.calendar_year or (
-            f"EXTRACT(YEAR FROM end_date)::int - CASE WHEN EXTRACT(MONTH FROM end_date) < {month} THEN 1 ELSE 0 END"
+            f"{anchor_year} - CASE WHEN EXTRACT(MONTH FROM end_date) < {month} THEN 1 ELSE 0 END"
         )
         anchor = f"make_date({year}, {month}, 1)"
-    elif time_intent.calendar_year:
+    elif time_intent.calendar_year or time_intent.relative_quarter_year:
         month = 1 + 3 * ((time_intent.calendar_quarter or 1) - 1)
-        anchor = f"make_date({time_intent.calendar_year}, {month}, 1)"
+        year = time_intent.calendar_year
+        if time_intent.relative_quarter_year:
+            year = f"{anchor_year} + ({_RELATIVE_YEAR_OFFSETS[time_intent.relative_quarter_year]})"
+        anchor = f"make_date({year}, {month}, 1)"
     elif time_intent.period_offset:
         unit = "3 months" if time_intent.calendar_period == "quarter" else f"{abs(time_intent.period_offset)} {time_intent.calendar_period}"
         anchor = f"end_date - INTERVAL '{unit}'"

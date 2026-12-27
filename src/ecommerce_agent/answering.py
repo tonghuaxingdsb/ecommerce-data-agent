@@ -369,12 +369,18 @@ _ENGLISH_GROUPS = {
 }
 
 
+_ENGLISH_QUARTER_YEARS = {"前年": "the year before last", "去年": "last year", "今年": "this year", "明年": "next year"}
+
+
 def build_english_analysis(
     question: str, intent: str, rows: list[dict[str, Any]], query_spec: dict[str, Any] | None = None
 ) -> str:
     time_range = (query_spec or {}).get("time_range") or question
     period = parse_time_intent(time_range)
-    quarter = f"Q{period.calendar_quarter} {period.calendar_year}" if period.calendar_quarter else None
+    quarter = None
+    if period.calendar_quarter:
+        year = _ENGLISH_QUARTER_YEARS[period.relative_quarter_year] if period.relative_quarter_year else period.calendar_year
+        quarter = f"Q{period.calendar_quarter} {year}"
     if not rows:
         if quarter:
             return f"The available data has no records matching the query for {quarter}."
