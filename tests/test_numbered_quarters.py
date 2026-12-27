@@ -45,12 +45,45 @@ def test_numbered_quarter_controls_query_scope_and_summary(question, quarter, st
 
 
 @pytest.mark.parametrize(
+    ("question", "label", "dimensions"),
+    [
+        ("今年第三季度销售额", "今年第三季度", ()),
+        ("今年Q3销售额", "今年第三季度", ()),
+        ("今年三季度销售额", "今年第三季度", ()),
+        ("今年 的 Q3 销售额", "今年第三季度", ()),
+        ("今年第四季度销售额", "今年第四季度", ()),
+        ("去年第三季度销售额", "去年第三季度", ()),
+        ("前年Q1销售额", "前年第一季度", ()),
+        ("明年Q2销售额", "明年第二季度", ()),
+        ("今年第三季度各渠道销售额", "今年第三季度", ("channel",)),
+    ],
+)
+def test_relative_year_quarters_use_the_data_year(question, label, dimensions):
+    model = json.dumps({
+        "query_spec": {"time_range": "2024年"},
+        "candidate_sql": "SELECT SUM(amount) FROM fact_orders",
+    })
+    for plan in (fallback_sql_plan(question, "sales_overview"), parse_sql_plan(model, "sales_overview", question)):
+        assert not plan.needs_clarification
+        assert plan.query_spec["time_range"] == label
+        assert plan.query_spec["dimensions"] == dimensions
+        assert "max(order_date) AS end_date" in plan.candidate_sql
+        assert "EXTRACT(YEAR FROM end_date)" in plan.candidate_sql
+        assert "INTERVAL '3 months'" in plan.candidate_sql
+
+
+@pytest.mark.parametrize(
     ("question", "message"),
     [
         ("第三季度销售额", "年份"),
         ("Q3 revenue", "Which year"),
         ("2026年第三季度和10月销售额", "明确"),
         ("2026年第三季度和上季度销售额", "明确"),
+        ("去年2026年Q3销售额", "明确"),
+        ("今年Q3 2026 sales", "明确"),
+        ("大前年Q3销售额", "明确"),
+        ("今年第三季度和上个月销售额", "明确"),
+        ("今年Q3和去年Q3销售额", "明确"),
         ("2026 Q3 and 2025 Q3 revenue", "time range"),
         ("revenue in 2026 Q3 and this month", "time range"),
         ("revenue in Q3 2026 and this month", "time range"),
@@ -74,6 +107,24 @@ def test_numbered_quarter_followup_preserves_metric_dimension_and_filter():
     assert plan.query_spec["metrics"] == ("orders",)
     assert plan.query_spec["dimensions"] == ("channel",)
     assert "r.area = '华东'" in plan.candidate_sql
+
+
+def test_relative_quarter_followup_inherits_the_year_unless_replaced():
+    inherited = build_query_spec("去年第三季度销售额").to_dict()
+    plan = fallback_sql_plan("What about Q1?", "sales_overview", inherited)
+    assert not plan.needs_clarification
+    assert plan.query_spec["time_range"] == "去年第一季度"
+    assert "Q1 last year" in build_fallback_analysis("What about Q1?", "sales_overview", [], "en", plan.query_spec)
+
+    current = fallback_sql_plan("那今年Q3呢？", "sales_overview", inherited)
+    assert not current.needs_clarification
+    assert current.query_spec["time_range"] == "今年第三季度"
+
+
+def test_explicit_quarter_forecast_does_not_query_historical_sales():
+    plan = fallback_sql_plan("预测明年第三季度销售额", "sales_overview")
+    assert plan.needs_clarification
+    assert not plan.candidate_sql
 
 
 @pytest.mark.parametrize(
@@ -180,8 +231,13 @@ def test_numbered_quarter_amount_and_missing_data_use_exact_postgres_boundaries(
             plan = fallback_sql_plan(question, "sales_overview")
             assert connection.execute(plan.candidate_sql).fetchall() == [(310,)]
 
-        comparison = fallback_sql_plan("2026年第三季度销售额同比去年同期", "sales_overview")
-        assert connection.execute(comparison.candidate_sql).fetchone()[0:6:3] == (310, 11)
+        for question, amount in [("今年Q3销售额", 310), ("今年第四季度销售额", 300), ("去年第三季度销售额", 11)]:
+            plan = fallback_sql_plan(question, "sales_overview")
+            assert connection.execute(plan.candidate_sql).fetchall() == [(amount,)]
+
+        for question in ("2026年第三季度销售额同比去年同期", "今年第三季度销售额同比去年同期"):
+            comparison = fallback_sql_plan(question, "sales_overview")
+            assert connection.execute(comparison.candidate_sql).fetchone()[0:6:3] == (310, 11)
 
         inherited = build_query_spec("2026年第三季度销售额").to_dict()
         repeated_question = "那第三季度呢？"
@@ -193,6 +249,7 @@ def test_numbered_quarter_amount_and_missing_data_use_exact_postgres_boundaries(
 
         for empty_question, language, message in [
             ("2026 年第一季度销售额", "zh", "没有2026年第一季度"),
+            ("去年第四季度销售额", "zh", "没有去年第四季度"),
             ("2026 Q1 revenue", "en", "no records matching the query for Q1 2026"),
             ("那 Q1 呢？", "zh", "没有2026年第一季度"),
             ("What about Q1?", "en", "no records matching the query for Q1 2026"),

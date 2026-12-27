@@ -337,13 +337,15 @@ def build_query_spec(
     inherited_time_range = _optional_string(inherited.get("time_range"))
     time_issue = time_scope_issue(question)
     inherited_year = None
+    inherited_quarter_year = None
     if inherited_time_range and time_issue in (None, "quarter_year"):
         prior_period = parse_time_intent(inherited_time_range)
         inherited_year = prior_period.calendar_year or prior_period.campaign_year
-        if time_issue == "quarter_year" and inherited_year is not None:
+        inherited_quarter_year = inherited_year or prior_period.relative_quarter_year
+        if time_issue == "quarter_year" and inherited_quarter_year is not None:
             time_issue = None
     time_intent = parse_time_intent(
-        question, inherited_quarter_year=inherited_year, inherited_month_year=inherited_year
+        question, inherited_quarter_year=inherited_quarter_year, inherited_month_year=inherited_year
     )
     time_range = (
         (time_intent.label if time_intent.explicit else None)

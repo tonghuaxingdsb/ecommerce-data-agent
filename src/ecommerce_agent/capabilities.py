@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from ecommerce_agent.dimension_filters import ENGLISH_GROUPS, english_filter_follow_up, english_follow_up_subject
 from ecommerce_agent.language import ENGLISH_METRIC, detect_response_language
-from ecommerce_agent.time_intelligence import campaign_match, is_time_only_question, time_scope_issue
+from ecommerce_agent.time_intelligence import is_time_only_question, parse_time_intent, time_scope_issue
 
 
 @dataclass(frozen=True)
@@ -203,12 +203,12 @@ def match_capability(question: str, *, has_query_context: bool = False) -> Capab
             forecast_horizon=forecast_horizon or "next_30_days",
         )
 
-    event = campaign_match(question)
-    named_future_campaign = (
-        forecast_horizon == "next_calendar_year" and event is not None and event["relative_year"] == "明年"
-    )
+    named_future_period = False
+    if forecast_horizon == "next_calendar_year":
+        period = parse_time_intent(question)
+        named_future_period = period.campaign_year_offset == 1 or period.relative_quarter_year == "明年"
     forecast_signal = (
-        (forecast_horizon is not None and not named_future_campaign)
+        (forecast_horizon is not None and not named_future_period)
         or any(token in text for token in ("预测", "预计", "预估"))
         or re.search(r"\b(?:forecast|predict)\b", words)
     )
