@@ -3,6 +3,9 @@ from __future__ import annotations
 import re
 
 
+ENGLISH_QUARTER_YEAR = r"(?:this|last|next)\s+year"
+
+
 ENGLISH_METRIC = re.compile(
     r"\b(?:"
     r"(?P<repurchase_rate>repurchase(?:\s+rates?)?)|"

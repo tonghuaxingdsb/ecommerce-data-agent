@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 
 from ecommerce_agent.dimension_filters import DIMENSION_FILTER_COLUMNS, DIMENSION_FILTER_JOINS, dimension_filter_sql
-from ecommerce_agent.language import ENGLISH_METRIC
+from ecommerce_agent.language import ENGLISH_METRIC, ENGLISH_QUARTER_YEAR
 
 
 SALES_COMPARISON_METRICS = frozenset({"gmv", "orders", "units", "avg_order_value"})
@@ -45,8 +45,12 @@ _ENGLISH_YEAR = re.compile(r"\bin\s+([1-9]\d{3})\b(?![-/.]\d)", re.IGNORECASE)
 _QUARTER_ORDINALS = "一二三四"
 _NUMBERED_QUARTER = re.compile(
     r"(?<![a-z0-9０-９一二三四五六七八九十])(?:"
-    r"q(?P<index_first>[1-4])\s+(?:of\s+)?(?P<year_last>[1-9][0-9]{3})\b(?![-/.]\d)"
+    r"q(?P<index_first>[1-4])\s+(?:(?:of\s+)?(?P<year_last>[1-9][0-9]{3})\b(?![-/.]\d)"
+    # Permit a metric between Q3 and its year, but never join separate periods across 'and' or 'vs'.
+    rf"|(?:(?:of|(?P<quarter_metric>{ENGLISH_METRIC.pattern}))\s+)?"
+    rf"(?P<relative_last>{ENGLISH_QUARTER_YEAR})\b(?!\s+\d{{4}}))"
     r"|(?:(?P<year_first>[1-9][0-9]{3})\s*(?:年\s*(?:的\s*)?|-\s*)?"
+    rf"|(?P<relative_first>{ENGLISH_QUARTER_YEAR})(?:['’]s)?\s+"
     rf"|{_RELATIVE_YEAR}\s*(?:的\s*)?)?"
     r"(?:第?\s*(?P<ordinal>[一二三四1-4])\s*季度|q(?P<index_last>[1-4])(?![a-z0-9]|\s+(?:of\s+)?\d{4})))",
     re.IGNORECASE,
@@ -115,6 +119,8 @@ def explicit_calendar_year(question: str) -> int | None:
 
 
 def _quarter_year(quarter: re.Match[str]) -> str | None:
+    if relative := quarter["relative_first"] or quarter["relative_last"]:
+        return {"this": "今年", "last": "去年", "next": "明年"}[relative.lower().split()[0]]
     return quarter["year_first"] or quarter["year_last"] or quarter["relative_year"]
 
 
@@ -122,7 +128,9 @@ def is_time_only_question(question: str) -> bool:
     text = " ".join(question.strip().rstrip("？?。.!！").split()).lower()
     text = re.sub(r"^(?:那\s*|(?:what|how)\s+about\s+|and\s+)", "", text)
     text = re.sub(r"\s*呢$", "", text)
-    return bool(_NUMBERED_QUARTER.fullmatch(text.removeprefix("in "))) or any(pattern.fullmatch(text) for pattern in (
+    if quarter := _NUMBERED_QUARTER.fullmatch(text.removeprefix("in ")):
+        return not quarter["quarter_metric"]
+    return any(pattern.fullmatch(text) for pattern in (
         _RELATIVE_PERIOD, _NUMBERED_MONTH, _ROLLING_DAYS_PATTERN, _ENGLISH_DATE, _ENGLISH_YEAR, _YEAR_PATTERN,
         _CAMPAIGN_PATTERN,
     ))
@@ -199,6 +207,8 @@ def time_scope_issue(question: str) -> str | None:
 def parse_time_intent(
     question: str, *, inherited_quarter_year: int | str | None = None, inherited_month_year: int | None = None
 ) -> TimeIntent:
+    # Resolve the year attached to a quarter before translating standalone English dates.
+    quarter = _NUMBERED_QUARTER.search(question)
     english_text = " ".join(question.lower().split())
     english_date = _ENGLISH_DATE.search(english_text)
     if english_date:
@@ -206,7 +216,6 @@ def parse_time_intent(
         question = f"{translated} {question}"
     text = re.sub(r"\s+", "", question.lower())
     day_match = _ROLLING_DAYS_PATTERN.search(text)
-    quarter = _NUMBERED_QUARTER.search(question)
     calendar_quarter = None
     relative_quarter_year = None
     if quarter and (year := _quarter_year(quarter) or inherited_quarter_year):
