@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 from sqlglot import exp, parse_one
 from sqlglot.errors import SqlglotError
 
-from ecommerce_agent.language import detect_response_language
+from ecommerce_agent.language import ENGLISH_QUARTER_YEAR, detect_response_language
 
 
 DIMENSION_FILTER_LABELS = {
@@ -158,6 +158,7 @@ _ENGLISH_FIELD_LABELS = {
 }
 _ENGLISH_FIELD = "|".join(_ENGLISH_FIELD_LABELS.values())
 _ENGLISH_TIME_REFERENCE = (
+    rf"q[1-4]\s+(?:of\s+)?{ENGLISH_QUARTER_YEAR}|{ENGLISH_QUARTER_YEAR}(?:['’]s)?\s+q[1-4]|"
     r"(?:last|past|this|next|current|previous)\s+(?:\w+\s+)?(?:days?|weeks?|months?|quarters?|years?)"
     r"|today|yesterday|tomorrow|q[1-4]|january|february|march|april|may|june|july|august"
     r"|september|october|november|december|\d{4}"

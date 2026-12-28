@@ -9,7 +9,7 @@ from ecommerce_agent.answering import build_fallback_analysis
 from ecommerce_agent.conversation import inherited_query_spec
 from ecommerce_agent.semantic import build_query_spec
 from ecommerce_agent.text_to_sql import fallback_sql_plan, parse_sql_plan
-from ecommerce_agent.time_intelligence import parse_time_intent
+from ecommerce_agent.time_intelligence import is_time_only_question, parse_time_intent
 
 
 @pytest.mark.parametrize(
@@ -56,6 +56,14 @@ def test_numbered_quarter_controls_query_scope_and_summary(question, quarter, st
         ("前年Q1销售额", "前年第一季度", ()),
         ("明年Q2销售额", "明年第二季度", ()),
         ("今年第三季度各渠道销售额", "今年第三季度", ("channel",)),
+        ("Q3 this year revenue", "今年第三季度", ()),
+        ("revenue for Q3 this year", "今年第三季度", ()),
+        ("Q3 revenue this year", "今年第三季度", ()),
+        ("Q3 of this year revenue", "今年第三季度", ()),
+        ("this year's Q3 revenue", "今年第三季度", ()),
+        ("Q4 this year revenue", "今年第四季度", ()),
+        ("Q1 last year revenue", "去年第一季度", ()),
+        ("revenue by channel for Q2 next year", "明年第二季度", ("channel",)),
     ],
 )
 def test_relative_year_quarters_use_the_data_year(question, label, dimensions):
@@ -87,6 +95,11 @@ def test_relative_year_quarters_use_the_data_year(question, label, dimensions):
         ("2026 Q3 and 2025 Q3 revenue", "time range"),
         ("revenue in 2026 Q3 and this month", "time range"),
         ("revenue in Q3 2026 and this month", "time range"),
+        ("Q3 2026 revenue this year", "time range"),
+        ("Q3 or this year revenue", "time range"),
+        ("this year Q3 2026 revenue", "time range"),
+        ("revenue for Q3 this year and last month", "time range"),
+        ("Q3 this year and Q4 last year revenue", "time range"),
         ("Q3 2026 and Q4 of 2025 revenue", "time range"),
         ("revenue in Q3 2026-09", "time range"),
         ("2026年Q5销售额", "明确"),
@@ -179,18 +192,44 @@ def test_numbered_quarter_followup_validates_time_scope_before_inheriting_year(p
     assert not plan.candidate_sql
 
 
-@pytest.mark.parametrize("question", ["What about Q3 of 2026?", "In Q3 2026?"])
-def test_quarter_first_followup_preserves_english_query_scope(question):
+@pytest.mark.parametrize(
+    ("question", "label"),
+    [
+        ("What about Q3 of 2026?", "2026年第三季度"),
+        ("In Q3 2026?", "2026年第三季度"),
+        ("What about Q1 last year?", "去年第一季度"),
+        ("And this year’s Q3?", "今年第三季度"),
+    ],
+)
+def test_quarter_first_followup_preserves_english_query_scope(question, label):
     previous_question = "orders by channel for East China last month"
     history = [{"question": previous_question, "query_spec": build_query_spec(previous_question).to_dict()}]
     inherited = inherited_query_spec(question, history)
     plan = fallback_sql_plan(question, "sales_overview", inherited)
 
     assert not plan.needs_clarification
-    assert plan.query_spec["time_range"] == "2026年第三季度"
+    assert plan.query_spec["time_range"] == label
     assert plan.query_spec["metrics"] == ("orders",)
     assert plan.query_spec["dimensions"] == ("channel",)
     assert "r.area = '华东'" in plan.candidate_sql
+
+
+def test_quarter_with_metric_is_not_a_time_only_followup():
+    assert not is_time_only_question("Q3 revenue this year")
+
+
+@pytest.mark.parametrize(
+    ("question", "predicate"),
+    [
+        ("Q3 this year Gold members revenue", "u.vip_level = '金卡'"),
+        ("Q3 of this year Search channel revenue", "o.channel = '搜索'"),
+        ("last year’s Q1 East China region sales", "r.area = '华东'"),
+    ],
+)
+def test_english_relative_quarter_does_not_hide_leading_filters(question, predicate):
+    plan = fallback_sql_plan(question, "sales_overview")
+    assert not plan.needs_clarification
+    assert predicate in plan.candidate_sql
 
 
 @pytest.mark.parametrize(
@@ -231,7 +270,10 @@ def test_numbered_quarter_amount_and_missing_data_use_exact_postgres_boundaries(
             plan = fallback_sql_plan(question, "sales_overview")
             assert connection.execute(plan.candidate_sql).fetchall() == [(310,)]
 
-        for question, amount in [("今年Q3销售额", 310), ("今年第四季度销售额", 300), ("去年第三季度销售额", 11)]:
+        for question, amount in [
+            ("今年Q3销售额", 310), ("今年第四季度销售额", 300), ("去年第三季度销售额", 11),
+            ("revenue for Q3 this year", 310), ("Q4 this year revenue", 300), ("Q3 revenue last year", 11),
+        ]:
             plan = fallback_sql_plan(question, "sales_overview")
             assert connection.execute(plan.candidate_sql).fetchall() == [(amount,)]
 
@@ -251,6 +293,7 @@ def test_numbered_quarter_amount_and_missing_data_use_exact_postgres_boundaries(
             ("2026 年第一季度销售额", "zh", "没有2026年第一季度"),
             ("去年第四季度销售额", "zh", "没有去年第四季度"),
             ("2026 Q1 revenue", "en", "no records matching the query for Q1 2026"),
+            ("Q1 last year revenue", "en", "no records matching the query for Q1 last year"),
             ("那 Q1 呢？", "zh", "没有2026年第一季度"),
             ("What about Q1?", "en", "no records matching the query for Q1 2026"),
         ]:
