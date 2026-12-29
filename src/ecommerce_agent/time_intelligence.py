@@ -26,6 +26,11 @@ class TimeIntent:
     campaign_year_offset: int | None = None
     calendar_quarter: int | None = None
     relative_quarter_year: str | None = None
+    relative_month_year: str | None = None
+
+    @property
+    def relative_calendar_year(self) -> str | None:
+        return self.relative_quarter_year or self.relative_month_year
 
 
 _RELATIVE_YEAR_OFFSETS = {"前年": -2, "去年": -1, "今年": 0, "明年": 1}
@@ -70,7 +75,8 @@ _ENGLISH_RELATIVE = {
 _ROLLING_DAYS_PATTERN = re.compile(r"(?:近|最近)\s*(\d+)\s*(?:天|日)")
 _CHINESE_MONTHS = ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二")
 _NUMBERED_MONTH = re.compile(
-    r"(?<![\d零〇一二三四五六七八九十百两])(?:(?P<year>[1-9]\d{3})\s*年\s*)?"
+    r"(?<![\d零〇一二三四五六七八九十百两])(?:(?P<year>[1-9]\d{3})\s*年\s*"
+    rf"|{_RELATIVE_YEAR}\s*(?:的\s*)?)?"
     rf"(?P<month>0?[1-9]|1[0-2]|{'|'.join(_CHINESE_MONTHS)})\s*月"
     r"(?!\s*份?\s*(?:[0-9０-９一二三四五六七八九十]|底|初|至|到))份?"
 )
@@ -122,6 +128,12 @@ def _quarter_year(quarter: re.Match[str]) -> str | None:
     if relative := quarter["relative_first"] or quarter["relative_last"]:
         return {"this": "今年", "last": "去年", "next": "明年"}[relative.lower().split()[0]]
     return quarter["year_first"] or quarter["year_last"] or quarter["relative_year"]
+
+
+def _calendar_year_parts(year: int | str | None) -> tuple[int | None, str | None]:
+    if isinstance(year, str) and year in _RELATIVE_YEAR_OFFSETS:
+        return None, year
+    return (int(year) if year is not None else None), None
 
 
 def is_time_only_question(question: str) -> bool:
@@ -178,34 +190,32 @@ def time_scope_issue(question: str) -> str | None:
     text = " ".join(question.lower().split())
     if _mentions_may_as_month(text):
         return "unsupported"
-    # An event or numbered quarter and its attached year form one expression.
+    # Count an event, quarter or month together with its attached year.
     without_campaigns, campaign_count = _CAMPAIGN_PATTERN.subn(" ", text)
     quarter = _NUMBERED_QUARTER.search(without_campaigns)
     other_scopes, quarter_count = _NUMBERED_QUARTER.subn(" ", without_campaigns)
-    other_periods = re.sub(r"同比\s*去年(?:同期)?|去年\s*同比|去年同期", "", other_scopes)
-    if campaign_count > 1 or (campaign_count and _RELATIVE_PERIOD.search(other_periods)):
-        return "unsupported"
     if _OTHER_MONTH_SCOPE.search(other_scopes):
         return "unsupported"
-    explicit_count = sum(
-        len(pattern.findall(other_scopes))
-        for pattern in (_ENGLISH_DATE, _ENGLISH_YEAR, _YEAR_PATTERN, _ROLLING_DAYS_PATTERN, _NUMBERED_MONTH)
-    )
-    if explicit_count > 1 or (explicit_count and campaign_count) or (
-        _NUMBERED_MONTH.search(other_scopes) and _RELATIVE_PERIOD.search(other_periods)
-    ):
+    other_scopes, month_count = _NUMBERED_MONTH.subn(" ", other_scopes)
+    other_periods = re.sub(r"同比\s*去年(?:同期)?|去年\s*同比|去年同期", "", other_scopes)
+    named_count = campaign_count + quarter_count + month_count
+    if named_count and _RELATIVE_PERIOD.search(other_periods):
         return "unsupported"
-    if quarter_count > 1 or (quarter_count and (explicit_count or campaign_count or _RELATIVE_PERIOD.search(other_periods))):
+    explicit_count = named_count + sum(
+        len(pattern.findall(other_scopes))
+        for pattern in (_ENGLISH_DATE, _ENGLISH_YEAR, _YEAR_PATTERN, _ROLLING_DAYS_PATTERN)
+    )
+    if explicit_count > 1:
         return "unsupported"
     remaining = _ENGLISH_YEAR.sub("", _ENGLISH_DATE.sub("", other_scopes))
     remaining = _ROLLING_DAYS_PATTERN.sub("", remaining)
-    if _UNSUPPORTED_DATE.search(_NUMBERED_MONTH.sub("", remaining)):
+    if _UNSUPPORTED_DATE.search(remaining):
         return "unsupported"
     return "quarter_year" if quarter and not _quarter_year(quarter) else None
 
 
 def parse_time_intent(
-    question: str, *, inherited_quarter_year: int | str | None = None, inherited_month_year: int | None = None
+    question: str, *, inherited_quarter_year: int | str | None = None, inherited_month_year: int | str | None = None
 ) -> TimeIntent:
     # Resolve the year attached to a quarter before translating standalone English dates.
     quarter = _NUMBERED_QUARTER.search(question)
@@ -219,11 +229,7 @@ def parse_time_intent(
     calendar_quarter = None
     relative_quarter_year = None
     if quarter and (year := _quarter_year(quarter) or inherited_quarter_year):
-        if isinstance(year, str) and year in _RELATIVE_YEAR_OFFSETS:
-            relative_quarter_year = year
-            calendar_year = None
-        else:
-            calendar_year = int(year)
+        calendar_year, relative_quarter_year = _calendar_year_parts(year)
         ordinal = quarter["ordinal"]
         calendar_quarter = (
             _QUARTER_ORDINALS.index(ordinal) + 1
@@ -234,13 +240,13 @@ def parse_time_intent(
         calendar_year = explicit_calendar_year(question)
     month_match = None if _OTHER_MONTH_SCOPE.search(question) else _NUMBERED_MONTH.search(question)
     calendar_month = None
+    relative_month_year = None
     if month_match:
         month = month_match["month"]
         calendar_month = int(month) if month.isdecimal() else _CHINESE_MONTHS.index(month) + 1
-        if month_match["year"]:
-            calendar_year = int(month_match["year"])
-        elif calendar_year is None:
-            calendar_year = inherited_month_year
+        calendar_year, relative_month_year = _calendar_year_parts(
+            month_match["year"] or month_match["relative_year"] or calendar_year or inherited_month_year
+        )
     explicit = True
     calendar_period: str | None = None
     period_offset = 0
@@ -264,7 +270,7 @@ def parse_time_intent(
         days, label = 90, f"{year_prefix}第{_QUARTER_ORDINALS[calendar_quarter - 1]}季度"
         calendar_period = "quarter"
     elif calendar_month:
-        year_prefix = f"{calendar_year}年" if calendar_year else ""
+        year_prefix = relative_month_year or (f"{calendar_year}年" if calendar_year else "")
         days, label = 30, f"{year_prefix}{calendar_month}月"
         calendar_period = "month"
     elif calendar_year:
@@ -314,7 +320,7 @@ def parse_time_intent(
         period_offset=period_offset, campaign_day=campaign_day, campaign_year=campaign_year,
         calendar_year=calendar_year, explicit=explicit, calendar_month=calendar_month,
         campaign_year_offset=campaign_year_offset, calendar_quarter=calendar_quarter,
-        relative_quarter_year=relative_quarter_year,
+        relative_quarter_year=relative_quarter_year, relative_month_year=relative_month_year,
     )
 
 
@@ -342,17 +348,14 @@ def build_period_predicates(time_intent: TimeIntent, date_column: str = "o.order
         return f"{date_column} = {event_date}", f"{date_column} = ({event_date} - INTERVAL '{interval}')::date"
     days = time_intent.window_days
     anchor = "end_date"
-    if time_intent.calendar_month:
-        month = time_intent.calendar_month
-        year = time_intent.calendar_year or (
-            f"{anchor_year} - CASE WHEN EXTRACT(MONTH FROM end_date) < {month} THEN 1 ELSE 0 END"
-        )
-        anchor = f"make_date({year}, {month}, 1)"
-    elif time_intent.calendar_year or time_intent.relative_quarter_year:
-        month = 1 + 3 * ((time_intent.calendar_quarter or 1) - 1)
+    if time_intent.calendar_month or time_intent.calendar_year or time_intent.relative_calendar_year:
+        month = time_intent.calendar_month or 1 + 3 * ((time_intent.calendar_quarter or 1) - 1)
         year = time_intent.calendar_year
-        if time_intent.relative_quarter_year:
-            year = f"{anchor_year} + ({_RELATIVE_YEAR_OFFSETS[time_intent.relative_quarter_year]})"
+        if relative_year := time_intent.relative_calendar_year:
+            year = f"{anchor_year} + ({_RELATIVE_YEAR_OFFSETS[relative_year]})"
+        elif year is None:
+            # Only a month with no year uses its latest occurrence in the dataset.
+            year = f"{anchor_year} - CASE WHEN EXTRACT(MONTH FROM end_date) < {month} THEN 1 ELSE 0 END"
         anchor = f"make_date({year}, {month}, 1)"
     elif time_intent.period_offset:
         unit = "3 months" if time_intent.calendar_period == "quarter" else f"{abs(time_intent.period_offset)} {time_intent.calendar_period}"

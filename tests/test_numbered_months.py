@@ -47,10 +47,35 @@ def test_explicit_year_month_overrides_a_year_only_model_plan(question):
 
 
 @pytest.mark.parametrize(
+    ("question", "label", "metrics", "dimensions"),
+    [
+        ("今年5月销售额", "今年5月", ("gmv",), ()),
+        ("今年五月各渠道销售额", "今年5月", ("gmv",), ("channel",)),
+        ("今年5月的销售额和订单量", "今年5月", ("orders", "gmv"), ()),
+        ("去年12月销售额", "去年12月", ("gmv",), ()),
+        ("今年12月销售额", "今年12月", ("gmv",), ()),
+        ("前年 的 十一月份销售额", "前年11月", ("gmv",), ()),
+        ("明年 05 月销售额", "明年5月", ("gmv",), ()),
+    ],
+)
+def test_relative_year_months_use_the_data_year(question, label, metrics, dimensions):
+    model = json.dumps({"query_spec": {"time_range": "2024年"}, "candidate_sql": "SELECT 0 AS gmv"})
+    for plan in (fallback_sql_plan(question, "sales_overview"), parse_sql_plan(model, "sales_overview", question)):
+        assert not plan.needs_clarification
+        assert plan.query_spec["time_range"] == label
+        assert plan.query_spec["metrics"] == metrics
+        assert plan.query_spec["dimensions"] == dimensions
+        assert "EXTRACT(YEAR FROM end_date)" in plan.candidate_sql
+        assert "EXTRACT(MONTH FROM end_date)" not in plan.candidate_sql
+
+
+@pytest.mark.parametrize(
     "question",
     [
         "2026年0月销售额", "2026年13月销售额", "12026年5月销售额",
         "2026年5月和6月销售额", "2026年5月和上个月销售额", "2026年5月份至6月份销售额",
+        "今年5月和上个月销售额", "今年5月和去年5月销售额", "去年2026年5月销售额",
+        "今年5月和第三季度销售额", "今年5月和双十一销售额", "大前年5月销售额", "今年5月1日销售额",
         "十三月销售额", "五月三日销售额", "五月和6月销售额", "近三个月销售额", "近两个月销售额",
     ],
 )
@@ -66,6 +91,19 @@ def test_explicit_month_comparison_keeps_the_requested_year():
     assert not plan.needs_clarification
     assert plan.query_spec["comparison"] == "yoy"
     assert "make_date(2026, 5, 1) - INTERVAL '1 year'" in plan.candidate_sql
+
+
+def test_relative_month_comparison_keeps_the_requested_year():
+    plan = fallback_sql_plan("今年5月销售额同比去年同期", "sales_overview")
+    assert not plan.needs_clarification
+    assert plan.query_spec["comparison"] == "yoy"
+    assert "make_date(EXTRACT(YEAR FROM end_date)::int + (0), 5, 1) - INTERVAL '1 year'" in plan.candidate_sql
+
+
+def test_forecast_for_a_named_month_does_not_query_historical_sales():
+    plan = fallback_sql_plan("预测明年5月销售额", "sales_overview")
+    assert plan.needs_clarification
+    assert not plan.candidate_sql
 
 
 @pytest.mark.parametrize(
@@ -99,6 +137,28 @@ def test_month_followup_without_known_year_uses_latest_occurrence():
     assert plan.candidate_sql == fallback_sql_plan("十一月销售额", "sales_overview").candidate_sql
 
 
+@pytest.mark.parametrize(
+    ("previous_period", "question", "label"),
+    [
+        ("2025年11月", "那今年5月呢？", "今年5月"),
+        ("去年11月", "那12月呢？", "去年12月"),
+        ("去年第三季度", "那五月呢？", "去年5月"),
+        ("今年5月", "那去年12月呢？", "去年12月"),
+        ("去年5月", "那Q3呢？", "去年第三季度"),
+    ],
+)
+def test_relative_year_followup_preserves_scope(previous_period, question, label):
+    previous = f"{previous_period}华东各渠道订单量"
+    history = [{"question": previous, "query_spec": fallback_sql_plan(previous, "channel_analysis").query_spec}]
+    plan = fallback_sql_plan(question, "channel_analysis", inherited_query_spec(question, history))
+
+    assert not plan.needs_clarification
+    assert plan.query_spec["time_range"] == label
+    assert plan.query_spec["metrics"] == ("orders",)
+    assert plan.query_spec["dimensions"] == ("channel",)
+    assert "r.area = '华东'" in plan.candidate_sql
+
+
 def test_explicit_month_uses_postgres_calendar_boundaries_and_reports_empty_month():
     try:
         connection = psycopg.connect("postgresql://agent:agent@localhost:5432/ecommerce_agent", connect_timeout=1)
@@ -109,26 +169,35 @@ def test_explicit_month_uses_postgres_calendar_boundaries_and_reports_empty_mont
         connection.execute("""
             INSERT INTO fact_orders VALUES
                 ('2025-06-01', 'paid', 50),
+                ('2025-12-31', 'paid', 60),
+                ('2026-01-01', 'paid', 70),
                 ('2026-04-30', 'paid', 100),
                 ('2026-05-01', 'paid', 10),
                 ('2026-05-31', 'paid', 20),
                 ('2026-05-31', 'refunded', 30),
                 ('2026-06-01', 'paid', 40)
         """)
-        for question in ("2026年5月销售额", "5月销售额", "五月份销售额", "2026年五月份销售额"):
+        for question in ("2026年5月销售额", "5月销售额", "五月份销售额", "2026年五月份销售额", "今年5月销售额"):
             plan = fallback_sql_plan(question, "sales_overview")
             assert not plan.needs_clarification
             assert connection.execute(plan.candidate_sql).fetchall() == [(30,)]
 
+        for question in ("去年12月销售额", "12月销售额"):
+            plan = fallback_sql_plan(question, "sales_overview")
+            assert not plan.needs_clarification
+            assert connection.execute(plan.candidate_sql).fetchall() == [(60,)]
+
         previous = fallback_sql_plan("2025年四月销售额", "sales_overview").query_spec
-        for question, context in (
-            ("2025年5月销售额", None),
-            ("那五月呢？", previous),
-            ("那五月销售额呢？", previous),
+        for question, context, label in (
+            ("2025年5月销售额", None, "2025年5月"),
+            ("那五月呢？", previous, "2025年5月"),
+            ("那五月销售额呢？", previous, "2025年5月"),
+            ("今年12月销售额", None, "今年12月"),
+            ("去年五月销售额", None, "去年5月"),
         ):
             plan = fallback_sql_plan(question, "sales_overview", context)
             assert not plan.needs_clarification
             rows = connection.execute(plan.candidate_sql).fetchall()
             assert rows == []
             answer = build_fallback_analysis(question, "sales_overview", rows, "zh", plan.query_spec)
-            assert "2025年5月" in answer and "没有" in answer
+            assert label in answer and "没有" in answer
