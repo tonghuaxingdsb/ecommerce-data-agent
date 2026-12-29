@@ -206,7 +206,7 @@ def match_capability(question: str, *, has_query_context: bool = False) -> Capab
     named_future_period = False
     if forecast_horizon == "next_calendar_year":
         period = parse_time_intent(question)
-        named_future_period = period.campaign_year_offset == 1 or period.relative_quarter_year == "明年"
+        named_future_period = period.campaign_year_offset == 1 or period.relative_calendar_year == "明年"
     forecast_signal = (
         (forecast_horizon is not None and not named_future_period)
         or any(token in text for token in ("预测", "预计", "预估"))
